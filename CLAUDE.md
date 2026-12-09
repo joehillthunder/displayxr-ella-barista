@@ -9,7 +9,8 @@ glasses-free 3D (DisplayXR inline-3D SDK); also runs 2D. Inspired by a photo of 
 - **Original design only.** Ella's look, the booth and all art are original. No real company names, logos
   or kiosk branding (the photo's operator brand is deliberately absent). The repo is public.
 - **No build step.** Plain ES modules; three 0.161 (+ `three/addons/`) and `@displayxr/inline3d` 1.45.1 from
-  jsDelivr via the import map in `index.html`. No asset files: everything is procedural (canvas textures).
+  jsDelivr via the import map in `index.html`. Models in `assets/models/` are Tripo-generated (see below); every
+  one has a procedural stand-in, so the demo still runs with `?noassets` or when a file fails to load.
 - **Deploy = push to `main`** (Pages from the main root, `.nojekyll`).
 - **No `transmission` materials** (an extra scene pass per eye). Glass is a thin transparent lathe drawn after
   the liquid layers.
@@ -29,6 +30,11 @@ glasses-free 3D (DisplayXR inline-3D SDK); also runs 2D. Inspired by a photo of 
 | `js/props.js` | Portafilter, pitcher, kettle, streams, steam puffs, floating beans, 3D callout labels |
 | `js/camera.js` | Shots (ella, machine, showcase-pour, showcase, gallery, wide); Auto follows `show.shot`; viewer point for Ella's gaze |
 | `js/audio.js` | Synth SFX + `Voice` (speechSynthesis) |
+| `js/assets.js` | `loadModel(name)` (Draco GLB from `assets/models/`, resolves `null` on failure), `fit`, `dress` |
+| `js/ellaskin.js` | `EllaSkin`: drives the rigged Tripo Ella from the procedural IK (spine lean, head turn, arm bones) and lays the face screen on her visor |
+| `tools/tripo_generate.py` | Tripo text→model (+ rig for `ella`); key from `TRIPO_API_KEY` only |
+| `tools/blender/` | `prep_prop.py` / `prep_character.py` (decimate, WebP, Draco), `cut_boxes.py` (delete faces in boxes) |
+| `tools/viewer.html` | `?m=a,b`: renders models front (+z) and side to check orientation |
 
 ## Conventions
 
@@ -37,6 +43,19 @@ glasses-free 3D (DisplayXR inline-3D SDK); also runs 2D. Inspired by a photo of 
   hand at `pos - hands[k].offset`. `ella.gripTarget(prop, pos)` gives the hand target to pick it up.
 - Layers: 0 world, 1 the 3D callouts.
 - Actions never use timers or promises, so `simulate()` is deterministic.
+- Ella's arm lengths are `ella.L1/L2` (the Tripo body's are shorter: 0.283/0.252). When a hand target is out of
+  reach she leans in automatically (`autoLean`). The kettle has its own *fetch kettle* step because it is out of
+  reach from the machine.
+
+## Tripo models
+
+`TRIPO_API_KEY=… python tools/tripo_generate.py OUTDIR [names]` (prompts in the script; `name=TASK_ID` resumes a
+task). **Never write the key into a file**: the repo is public. Prep raw downloads with Blender 5.3:
+`blender -b --factory-startup -P tools/blender/prep_prop.py -- IN OUT --tris 20000 --tex 1024 [--yaw DEG]`
+(rigged: `prep_character.py`). Models must face +z after prep (check with `tools/viewer.html`). The machine
+model had a baked-in portafilter, cut out with `cut_boxes.py`; the procedural portafilter, wand and buttons
+stay on top of it. `show.loadAssets()` places each model where its stand-in was; `?assets=ella,drone` loads a
+subset (handy for perf bisecting).
 
 ## Testing
 
@@ -44,6 +63,8 @@ Serve the folder and drive headless Chrome over CDP (Python + websocket-client; 
 module edits look stale). `ella.show.order(id); ella.show.simulate(sec)` → `status()` has job/stage/action,
 glass fill/art/location and `maxErr` (palm-to-target miss; only waves into the air may exceed 2 cm).
 Each drink takes ~55–65 s; all five should end `on: 'turntable'` with fill ≈ the drink's layer total.
+`show.errLog` records the worst miss per drink:action:hand while a prop is held or a drink is being made (Tripo
+body: all ≤ 5.5 cm). Wait for `ella.show.ready` (a promise) before testing with models.
 
 ## Performance (measured on the Leia panel, DisplayXR Browser)
 
@@ -51,3 +72,4 @@ Each drink takes ~55–65 s; all five should end `on: 'turntable'` with fill ≈
 - Live canvases that feed textures (face, gauge) use `getContext('2d', { willReadFrequently: true })`, no
   `shadowBlur`, and redraw only on change: a GPU canvas upload stalls the woven frame (4.8 → 10 fps).
 - Result: 60 fps woven at High (5120×1440 SBS) with bloom, shadows and the full scene.
+- With all Tripo models (Ella rigged, ~120k tris total, Draco + WebP, 1.9 MB): 57–59 fps woven (`?noassets` 59).

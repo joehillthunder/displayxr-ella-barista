@@ -37,6 +37,8 @@ export class Ella {
     this.blinkT = 2; this.blink = 0;
     this.t = 0;
     this.speed = 0; // hand speed, for the servo sound
+    this.L1 = L1; this.L2 = L2; // arm segment lengths (the Tripo body brings its own)
+    this.skin = null;
     this.build();
     this.hands = {};
     for (const s of [-1, 1]) {
@@ -126,7 +128,7 @@ export class Ella {
     this.faceCanvas = document.createElement('canvas'); this.faceCanvas.width = 512; this.faceCanvas.height = 320;
     this.faceCtx = this.faceCanvas.getContext('2d', { willReadFrequently: true });
     this.faceTex = new THREE.CanvasTexture(this.faceCanvas); this.faceTex.colorSpace = THREE.SRGBColorSpace;
-    const faceMat = new THREE.MeshStandardMaterial({ color: 0x07080b, roughness: 0.12, metalness: 0.4, emissive: 0xffffff, emissiveMap: this.faceTex, emissiveIntensity: 1.7, envMapIntensity: 1.6 });
+    const faceMat = (this.faceMat = new THREE.MeshStandardMaterial({ color: 0x07080b, roughness: 0.12, metalness: 0.4, emissive: 0xffffff, emissiveMap: this.faceTex, emissiveIntensity: 1.7, envMapIntensity: 1.6 }));
     const face = new THREE.Mesh(new THREE.SphereGeometry(0.1275, 40, 24, Math.PI / 2 - 0.95, 1.9, 0.95, 1.05), faceMat);
     face.position.y = 0.11; face.scale.set(1, 1.06, 0.98);
     head.add(face);
@@ -175,6 +177,19 @@ export class Ella {
       this.arm[s < 0 ? 'L' : 'R'] = { upper, fore, elbow, hand, fingers };
     }
     root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  }
+
+  /**
+   * Swap the procedural body for a rigged Tripo model (an EllaSkin): hide every procedural mesh,
+   * take the model's arm lengths for the IK, and keep the same targets, face and behaviour.
+   */
+  useSkin(skin) {
+    if (!skin?.ok) return false;
+    this.skin = skin;
+    this.L1 = skin.L1; this.L2 = skin.L2;
+    for (const o of this.root.children) if (o !== skin.model) o.visible = false;
+    for (const k of ['L', 'R']) for (const m of ['upper', 'fore', 'elbow', 'hand']) this.arm[k][m].visible = false;
+    return true;
   }
 
   // ── posing helpers ─────────────────────────────────────────────────────────────────────────
@@ -230,7 +245,15 @@ export class Ella {
     this.root.position.x = this.x;
     this.root.position.y = Math.sin(this.t * 1.6) * 0.004;
     this.root.rotation.y = this.yaw;
-    this.waist.rotation.x = this.lean + Math.sin(this.t * 1.1) * 0.006;
+    // lean in when a hand target is beyond the arm's reach (worked out from last frame's shoulders),
+    // the way a barista bends over the counter; shorter arms (the Tripo body) lean more
+    let short = 0;
+    for (const k of ['L', 'R']) {
+      const h = this.hands?.[k];
+      if (h?.target && h.S) short = Math.max(short, h.target.distanceTo(h.S) - (this.L1 + this.L2 + PALM * 0.8));
+    }
+    this.autoLean = damp(this.autoLean || 0, clamp(short * 3.2, 0, 0.42), 5, dt);
+    this.waist.rotation.x = this.lean + this.autoLean + Math.sin(this.t * 1.1) * 0.006;
     this.waist.rotation.z = Math.sin(this.t * 0.7) * 0.01;
     this.root.updateMatrixWorld(true);
 
@@ -248,6 +271,8 @@ export class Ella {
     // what is left over after the head turn moves the pupils
     this.gaze = { x: clamp((lyaw - yaw) * 2 + Math.sin(this.t * 0.5) * 0.08, -1, 1), y: clamp((lpitch - pitch) * 2, -1, 1) };
     void hp;
+    // the Tripo body (if loaded) takes the lean and the head turn before the arms are solved
+    this.skin?.pose(this.waist.rotation.x, this.waist.rotation.z, this.head.rotation.y, this.head.rotation.x, this.head.rotation.z);
 
     // arms
     let speed = 0;
@@ -281,23 +306,35 @@ export class Ella {
   }
 
   solveArm(h) {
-    const S = this.toWorld(SHOULDER(h.s), new THREE.Vector3());
-    // the palm centre sits PALM past the wrist along the forearm; aim the wrist short of the target
-    const dir0 = _a.subVectors(h.pos, S);
-    const dist0 = dir0.length();
-    dir0.normalize();
-    const T = _b.copy(h.pos).addScaledVector(dir0, -PALM);
-    const toT = _c.subVectors(T, S);
-    const d = clamp(toT.length(), 0.08, L1 + L2 - 0.002);
-    const dir = toT.normalize();
-    const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
-    const hh = Math.sqrt(Math.max(0, L1 * L1 - a * a));
-    // elbows out, down and back
-    const pole = _d.set(h.s * 0.7, -0.6, -0.55).applyQuaternion(this.root.quaternion);
-    pole.addScaledVector(dir, -pole.dot(dir)).normalize();
-    const E = new THREE.Vector3().copy(S).addScaledVector(dir, a).addScaledVector(pole, hh);
-    const W = new THREE.Vector3().copy(S).addScaledVector(dir, d);
+    const S = this.skin ? this.skin.shoulderWorld(h.s, new THREE.Vector3()) : this.toWorld(SHOULDER(h.s), new THREE.Vector3());
+    const L1 = this.L1, L2 = this.L2;
+    h.S = (h.S || new THREE.Vector3()).copy(S);
+    // The palm centre sits PALM past the wrist along the forearm, so the wrist must stop short of the
+    // target by PALM along the forearm, whose direction depends on the solution: three fixed-point
+    // passes (the first guesses the shoulder → target line) put the palm on the target.
+    const fd = _a.subVectors(h.pos, S).normalize();
+    const E = new THREE.Vector3(), W = new THREE.Vector3();
+    const dist0 = 0;
+    for (let it = 0; it < 3; it++) {
+      const T = _b.copy(h.pos).addScaledVector(fd, -PALM);
+      const toT = _c.subVectors(T, S);
+      const d = clamp(toT.length(), 0.08, L1 + L2 - 0.002);
+      const dir = toT.normalize();
+      const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+      const hh = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+      // elbows out, down and back
+      const pole = _d.set(h.s * 0.7, -0.6, -0.55).applyQuaternion(this.root.quaternion);
+      pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+      E.copy(S).addScaledVector(dir, a).addScaledVector(pole, hh);
+      W.copy(S).addScaledVector(dir, d);
+      fd.subVectors(W, E).normalize();
+    }
     void dist0;
+    if (this.skin) {
+      this.skin.arm(h.s, E, W, S);
+      h.err = _a.subVectors(W, E).normalize().multiplyScalar(PALM).add(W).distanceTo(h.pos);
+      return;
+    }
     h.upper.position.copy(S);
     h.upper.quaternion.setFromUnitVectors(Y, _a.subVectors(E, S).normalize());
     h.elbow.position.copy(E);

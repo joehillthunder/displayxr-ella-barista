@@ -15,6 +15,8 @@ import { Glass } from './glass.js';
 import { DRINKS, DRINK_IDS } from './drinks.js';
 import { Portafilter, Pitcher, Kettle, Stream, Steam, Beans, Labels } from './props.js';
 import { clamp, smooth } from './util.js';
+import { loadModel, fit, dress } from './assets.js';
+import { EllaSkin } from './ellaskin.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const lineDur = (t) => 0.9 + t.length * 0.062;
@@ -66,11 +68,97 @@ export class Show {
       return g;
     });
     this.glass = null; // the glass being made / showcased
+    this.models = {};
+    this.errLog = {}; // action → worst palm-to-target miss (m), for tests
+    if (opts.assets !== false) this.ready = this.loadAssets(opts.assetList);
     // the room environment is a bright studio: scale its reflections down once for every material in the scene
     const seen = new Set();
     this.scene.traverse((o) => {
       for (const m of [].concat(o.material || [])) if (!seen.has(m)) { seen.add(m); m.envMapIntensity = (m.envMapIntensity ?? 1) * this.bar.envIntensity; }
     });
+  }
+
+  /**
+   * Swap in the Tripo models (see js/assets.js). Each replaces a procedural stand-in at the same
+   * spot and size, so the choreography's station points still line up; missing files are skipped.
+   */
+  async loadAssets(only) {
+    const names = ['ella', 'machine', 'grinder', 'kettle', 'drone', 'plant', 'sack', 'croissants'].filter((n) => !only || only.includes(n));
+    const got = Object.fromEntries((await Promise.all(names.map(loadModel))).map((m, i) => [names[i], m]));
+    const env = this.bar.envIntensity, B = this.bar;
+    if (got.ella) {
+      dress(got.ella, env);
+      const skin = new EllaSkin(this.ella, got.ella);
+      if (this.ella.useSkin(skin)) this.models.ella = skin;
+      else got.ella.parent?.remove(got.ella);
+    }
+    if (got.machine) {
+      const m = got.machine;
+      m.rotation.y = -Math.PI / 2; // the model faces +x
+      fit(m, { h: 0.46 });
+      m.scale.x *= 0.6; // squash its depth so it clears Ella's rail
+      m.position.set(-0.5, C, 0.03);
+      this.scene.add(dress(m, env));
+      // a dark plate behind the group head hides the hole left where the baked portafilter was cut out
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.17), new THREE.MeshStandardMaterial({ color: 0x2a2624, metalness: 0.6, roughness: 0.35 }));
+      plate.position.set(-0.5, C + 0.28, P.groupHead.z - 0.06);
+      this.scene.add(plate);
+      for (const c of B.machine.children) c.visible = c === B.wand || B.buttons.includes(c);
+      this.models.machine = m;
+    }
+    if (got.grinder) {
+      const m = got.grinder;
+      m.rotation.y = -Math.PI / 2;
+      fit(m, { h: 0.47 });
+      m.position.set(-1.02, C, -0.01);
+      this.scene.add(dress(m, env));
+      B.grinder.visible = false;
+      this.models.grinder = m;
+    }
+    if (got.kettle) {
+      const m = got.kettle, k = this.kettle;
+      m.rotation.y = -Math.PI / 2; // spout toward -x, handle toward +x (Ella's right hand)
+      for (const c of k.group.children) c.visible = false;
+      k.group.add(m);
+      fit(m, { w: 0.25 });
+      k.group.updateMatrixWorld(true);
+      const b = new THREE.Box3().setFromObject(m).translate(k.group.position.clone().negate());
+      m.position.x -= (b.min.x + b.max.x) / 2 + 0.02;
+      const h = b.max.y - b.min.y, w = b.max.x - b.min.x;
+      k.spout.set(-w / 2 - 0.02 + 0.006, h * 0.72, 0);
+      k.grip.set(w / 2 - 0.02 - 0.02, h * 0.55, 0);
+      dress(m, env);
+      this.models.kettle = m;
+    }
+    if (got.drone) {
+      const m = got.drone;
+      fit(m, { w: 0.8 });
+      this.droneHome = V(-0.1, 2.32, -0.72);
+      m.position.copy(this.droneHome);
+      this.scene.add(dress(m, env));
+      this.models.drone = m;
+    }
+    if (got.plant) {
+      const a = got.plant;
+      fit(a, { h: 1.25 }); a.position.set(-2.45, 0, -0.85);
+      const b = a.clone(); b.scale.multiplyScalar(0.85); b.position.set(2.55, 0, -0.8); b.rotation.y = 2.2;
+      this.scene.add(dress(a, env), dress(b, 1));
+    }
+    if (got.sack) {
+      const a = got.sack;
+      fit(a, { h: 0.6 }); a.position.set(-1.85, 0, -0.45); a.rotation.y = 0.6;
+      const b = a.clone(); b.scale.multiplyScalar(0.8); b.position.set(-2.1, 0, 0.1); b.rotation.y = -0.9;
+      this.scene.add(dress(a, env), dress(b, 1));
+    }
+    if (got.croissants) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.014, 40), new THREE.MeshStandardMaterial({ color: 0xf6f3ee, roughness: 0.25 }));
+      plate.position.set(-1.27, C + 0.007, 0.3); plate.castShadow = plate.receiveShadow = true;
+      const m = got.croissants;
+      fit(m, { w: 0.22 }); m.position.set(-1.27, C + 0.014, 0.3); m.rotation.y = 0.4;
+      this.scene.add(plate, dress(m, env));
+    }
+    console.info('[ella] models', Object.keys(got).filter((k) => got[k]).join(', '));
+    return Object.keys(got).filter((k) => got[k]);
   }
 
   /** A glass's origin is its inside floor: lift it by its base thickness (and saucer). */
@@ -175,9 +263,18 @@ export class Show {
       if (g.liftTarget) g.group.rotation.y += dt * 0.8; else g.group.rotation.y *= 1 - Math.min(1, dt * 2);
     }
     this.ella.update(dt);
+    const dr = this.models.drone;
+    if (dr) {
+      dr.position.set(this.droneHome.x + Math.sin(this.clock * 0.31) * 0.12, this.droneHome.y + Math.sin(this.clock * 1.3) * 0.025, this.droneHome.z + Math.sin(this.clock * 0.23) * 0.05);
+      dr.rotation.set(Math.sin(this.clock * 1.1) * 0.02, Math.sin(this.clock * 0.17) * 0.5, Math.sin(this.clock * 0.9) * 0.025);
+    }
     for (const k of ['L', 'R']) {
       const h = this.ella.hands[k];
       if (h.target && h.err > (this.maxErr?.v || 0.02)) this.maxErr = { v: +h.err.toFixed(3), hand: k, at: this.job?.actions[this.job.i]?.name };
+      if (h.target && h.err > 0.025 && (h.held || this.job?.kind === 'make')) {
+        const at = `${this.job?.drink || this.job?.kind}:${this.job?.actions[this.job.i]?.name}:${k}`;
+        this.errLog[at] = Math.max(this.errLog[at] || 0, +h.err.toFixed(3));
+      }
     }
     this.steam.update(dt);
     this.beans?.update(dt);
@@ -409,10 +506,22 @@ export class Show {
         E.tx = -0.3; E.lookTarget = P.drip.clone();
         this.glass.grip = this.glassGrip(-1);
         E.reach('L', E.gripTarget(this.glass, this.glass.group.position), { curl: 0.3 });
-        if (E.hands.R.held !== tool) E.reach('R', E.gripTarget(tool, tool.group.position), { curl: 0.3 });
+        // the pitcher is in reach from the machine; the kettle (further right) gets its own step
+        if (E.hands.R.held !== tool && tool !== this.kettle) E.reach('R', E.gripTarget(tool, tool.group.position), { curl: 0.3 });
       },
-      end: () => { E.grab('L', this.glass); if (E.hands.R.held !== tool) E.grab('R', tool); this.audio?.click(); },
+      end: () => { E.grab('L', this.glass); if (E.hands.R.held !== tool && tool !== this.kettle) E.grab('R', tool); this.audio?.click(); },
     });
+    if (tool === this.kettle) {
+      add('water', 'fetch kettle', 1.5, {
+        begin: () => {
+          if (E.hands.R.held === tool) return;
+          E.tx = STATION_X.center; E.lookTarget = tool.group.position.clone();
+          E.reach('L', P.pourGlass.clone().sub(E.hands.L.offset), { rate: 5 });
+          E.reach('R', E.gripTarget(tool, tool.group.position), { curl: 0.3 });
+        },
+        end: () => { if (E.hands.R.held !== tool) E.grab('R', tool); this.audio?.click(); },
+      });
+    }
     add(kind === 'water' ? 'water' : 'pour', 'to the pour spot', 1.5, {
       begin: () => {
         E.tx = STATION_X.center; E.lookTarget = P.pourGlass.clone().add(V(0, 0.06, 0));

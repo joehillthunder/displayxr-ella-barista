@@ -15,7 +15,10 @@ An experiential robot-barista avatar for glasses-free 3D (DisplayXR inline-3D SD
 - **Menu tour** (G): Ella walks the gallery riser and explains all five drinks.
 - Floating coffee beans drift in front of the screen; steam rises from fresh drinks.
 
-Everything is procedural: no model, texture or audio files.
+Ella, the espresso machine, grinder, kettle, the drone overhead, plants, coffee sacks and croissants are 3D
+models generated with Tripo; Ella's body is rigged and driven live by the arm IK, with her animated face
+screen on the visor. Everything else, audio included, is procedural. `?noassets` runs the all-procedural
+version.
 
 ## Controls
 

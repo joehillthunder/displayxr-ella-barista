@@ -2,7 +2,8 @@
 //
 // URL params: ?auto (attract mode: Ella brews the menu on a loop), ?mono (force 2D), ?depth=0..2,
 // ?quality=high|medium|low, ?skip=sec (fast-forward), ?cam=auto|ella|showcase|machine|gallery|wide,
-// ?order=espresso|americano|cappuccino|latte|flatwhite, ?tour, ?mute (no voice), ?nobeans
+// ?order=espresso|americano|cappuccino|latte|flatwhite, ?tour, ?mute (no voice), ?nobeans,
+// ?noassets (procedural stand-ins only, no Tripo models), ?assets=ella,drone (only these)
 
 import { Stage } from './stage.js';
 import { Show, STAGE_NAMES } from './show.js';
@@ -54,7 +55,7 @@ const quality = P.get('quality') || localStorage.getItem('ella.quality') || 'hig
 stage.post = quality === 'low' ? null : { enabled: true, samples: quality === 'high' ? 4 : 0, strength: 0.32, radius: 0.5, threshold: 1.05, grade: quality === 'high' };
 stage.maxEyeW = quality === 'low' ? 1600 : quality === 'medium' ? 2048 : 2560;
 stage.sizeToCanvas();
-const show = new Show(stage, audio, voice, { quality, hud, auto: P.has('auto'), beans: !P.has('nobeans') });
+const show = new Show(stage, audio, voice, { quality, hud, auto: P.has('auto'), beans: !P.has('nobeans'), assets: !P.has('noassets'), assetList: P.get('assets')?.split(',') });
 const camera = new CameraRig(show, stage.canvas);
 window.ella = { show, stage, camera, audio, voice };
 

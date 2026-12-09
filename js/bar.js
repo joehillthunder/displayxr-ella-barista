@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 export const C = 0.95; // counter top height
-export const ELLA_Z = -0.3;
+export const ELLA_Z = -0.27;
 
 // Station points (world). Ella's root x for each is in STATION_X.
 export const P = {
@@ -19,13 +19,13 @@ export const P = {
   wandTip: new THREE.Vector3(-0.205, C + 0.13, 0.16),
   steamPitcher: new THREE.Vector3(-0.205, C + 0.042, 0.16), // pitcher base under the wand
   pitcherHome: new THREE.Vector3(-0.13, C, -0.02),
-  kettleHome: new THREE.Vector3(0.2, C, -0.03),
+  kettleHome: new THREE.Vector3(0.15, C, -0.03),
   rack: new THREE.Vector3(0.42, C + 0.022, 0.02),
   chute: new THREE.Vector3(-1.02, C + 0.17, 0.1), // portafilter basket under the grinder
   tamp: new THREE.Vector3(-0.82, C + 0.04, 0.14),
   pourGlass: new THREE.Vector3(-0.05, C + 0.1, 0.1),
   pourTool: new THREE.Vector3(0.075, C + 0.17, 0.1),
-  turntable: new THREE.Vector3(0, C + 0.018, 0.27),
+  turntable: new THREE.Vector3(0, C + 0.018, 0.25),
 };
 export const STATION_X = { center: 0, machine: -0.5, grinder: -0.86, rack: 0.3, gallery: 0.36, wand: -0.3 };
 export const GALLERY_X = [0.62, 0.77, 0.92, 1.07, 1.22];
@@ -286,9 +286,13 @@ export function buildBar(stage, quality) {
   badge.position.set(-0.5, C + 0.39, 0.081); mach.add(badge);
   // steam wand
   const wandCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(-0.225, C + 0.34, 0.06), new THREE.Vector3(-0.21, C + 0.32, 0.12), new THREE.Vector3(-0.205, C + 0.24, 0.155), P.wandTip.clone()]);
-  mach.add(new THREE.Mesh(new THREE.TubeGeometry(wandCurve, 24, 0.006, 8), M.steel));
+  const wand = new THREE.Mesh(new THREE.TubeGeometry(wandCurve, 24, 0.006, 8), M.steel);
+  mach.add(wand);
+  out.wand = wand;
   mach.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   scene.add(mach);
+  out.machine = mach;
+  out.machShell = [body, cap, sideL, sideR, ledge, badge, gauge, bezel, ...out.buttons, ...mach.children.filter((o) => o.geometry?.type === 'CylinderGeometry' && o.position.y > C + 0.45)];
 
   // ── grinder ──
   const grinder = new THREE.Group();
@@ -305,6 +309,7 @@ export function buildBar(stage, quality) {
   grinder.add(gBase, gBody, gHead, chute, fork, hopper, beansIn, lid);
   grinder.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   scene.add(grinder);
+  out.grinder = grinder;
   out.grinderHead = gHead;
   // tamping mat
   const mat = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.012, 0.12), new THREE.MeshStandardMaterial({ color: 0x3a2a22, roughness: 0.9 }));
