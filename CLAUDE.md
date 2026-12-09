@@ -44,3 +44,10 @@ Serve the folder and drive headless Chrome over CDP (Python + websocket-client; 
 module edits look stale). `ella.show.order(id); ella.show.simulate(sec)` → `status()` has job/stage/action,
 glass fill/art/location and `maxErr` (palm-to-target miss; only waves into the air may exceed 2 cm).
 Each drink takes ~55–65 s; all five should end `on: 'turntable'` with fill ≈ the drink's layer total.
+
+## Performance (measured on the Leia panel, DisplayXR Browser)
+
+- **No CSS `backdrop-filter`** on HUD panels: over the full woven canvas it cost ~45 fps (10 → 54 fps).
+- Live canvases that feed textures (face, gauge) use `getContext('2d', { willReadFrequently: true })`, no
+  `shadowBlur`, and redraw only on change: a GPU canvas upload stalls the woven frame (4.8 → 10 fps).
+- Result: 60 fps woven at High (5120×1440 SBS) with bloom, shadows and the full scene.

@@ -6,7 +6,7 @@
 <title>Ella · Robot Barista 3D</title>
 <meta name="description" content="Meet Ella, a robot barista avatar in glasses-free 3D. She grinds, pulls, steams and pours a double espresso, Americano, cappuccino, latte and flat white, then showcases each drink layer by layer.">
 <style>
-  :root { --amber: #ffb04a; --pink: #ff6fae; --copper: #c8804f; --cream: #f5e6d3; --glass: rgba(18, 12, 9, .66); }
+  :root { --amber: #ffb04a; --pink: #ff6fae; --copper: #c8804f; --cream: #f5e6d3; --glass: rgba(18, 12, 9, .84); }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #120c09; color: var(--cream); font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
   #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
@@ -15,12 +15,12 @@
     padding: 6px 12px; border-radius: 20px; cursor: pointer; }
   button:hover { background: rgba(255,176,74,.18); border-color: var(--amber); }
   button.on { border-color: var(--amber); background: rgba(255,176,74,.15); }
-  .panel { position: fixed; background: var(--glass); backdrop-filter: blur(10px); border: 1px solid rgba(255,200,150,.14); border-radius: 16px; padding: 12px 14px; z-index: 10; }
+  .panel { position: fixed; background: var(--glass); border: 1px solid rgba(255,200,150,.14); border-radius: 16px; padding: 12px 14px; z-index: 10; }
   h3 { margin: 0 0 8px; font: 700 11px 'Segoe UI'; letter-spacing: .18em; text-transform: uppercase; color: var(--amber); }
   body.nohud .panel, body.nohud #bottom, body.nohud #topbar { display: none; }
 
   #topbar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; z-index: 11;
-    background: var(--glass); backdrop-filter: blur(10px); padding: 6px 8px 6px 16px; border-radius: 26px; border: 1px solid rgba(255,200,150,.14); white-space: nowrap; }
+    background: var(--glass); padding: 6px 8px 6px 16px; border-radius: 26px; border: 1px solid rgba(255,200,150,.14); white-space: nowrap; }
   #topbar .brand { font: italic 700 20px 'Segoe Script', 'Segoe UI', cursive; color: var(--pink); margin-right: 2px; }
   #topbar .brand small { font: 700 11px 'Segoe UI'; font-style: normal; letter-spacing: .16em; color: var(--cream); opacity: .75; margin-left: 6px; }
   #mode { font: 800 11px Consolas; padding: 2px 6px; border-radius: 6px; background: var(--amber); color: #241400; margin-left: 4px; }
@@ -52,7 +52,7 @@
   #subtitle { background: rgba(14,9,7,.8); border: 1px solid rgba(255,111,174,.35); border-radius: 14px; padding: 9px 16px; font-size: 17px; line-height: 1.4; margin-bottom: 8px; transition: opacity .5s; }
   #subtitle b { color: var(--pink); font-style: italic; font-family: 'Segoe Script', cursive; margin-right: 6px; }
   #subtitle.off { opacity: 0; }
-  #status { background: var(--glass); backdrop-filter: blur(10px); border: 1px solid rgba(255,200,150,.14); border-radius: 14px; padding: 8px 14px; }
+  #status { background: var(--glass); border: 1px solid rgba(255,200,150,.14); border-radius: 14px; padding: 8px 14px; }
   #now { font: 700 13.5px 'Segoe UI'; opacity: .9; }
   #stages { margin-top: 6px; font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; align-items: center; }
   #stages:empty { display: none; }

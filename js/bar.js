@@ -248,8 +248,9 @@ export function buildBar(stage, quality) {
   // pressure gauge (redrawn as the shot runs)
   const gaugeC = document.createElement('canvas'); gaugeC.width = gaugeC.height = 256;
   const gaugeTex = new THREE.CanvasTexture(gaugeC); gaugeTex.colorSpace = THREE.SRGBColorSpace;
+  const gaugeCtx = gaugeC.getContext('2d', { willReadFrequently: true });
   const drawGauge = (bar) => {
-    const g = gaugeC.getContext('2d');
+    const g = gaugeCtx;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = '#f4efe6'; g.beginPath(); g.arc(128, 128, 126, 0, Math.PI * 2); g.fill();
     g.translate(128, 128);
@@ -267,7 +268,7 @@ export function buildBar(stage, quality) {
     gaugeTex.needsUpdate = true;
   };
   drawGauge(0);
-  out.setGauge = (bar) => { if (Math.abs((out.gaugeBar ?? -1) - bar) > 0.05) { out.gaugeBar = bar; drawGauge(bar); } };
+  out.setGauge = (bar) => { if (Math.abs((out.gaugeBar ?? -1) - bar) > 0.25) { out.gaugeBar = bar; drawGauge(bar); } };
   const gauge = new THREE.Mesh(new THREE.CircleGeometry(0.045, 32), new THREE.MeshStandardMaterial({ map: gaugeTex, roughness: 0.2 }));
   gauge.position.set(-0.34, C + 0.34, 0.081); mach.add(gauge);
   const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.006, 8, 32), M.copper); bezel.position.copy(gauge.position); mach.add(bezel);

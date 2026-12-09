@@ -121,7 +121,10 @@ export class Ella {
     const skull = new THREE.Mesh(new THREE.SphereGeometry(0.125, 40, 28), white); skull.position.y = 0.11; skull.scale.set(1, 1.06, 0.98);
     head.add(skull);
     // face screen: a front patch of a slightly larger sphere with a live canvas
+    // A CPU-backed 2D canvas (willReadFrequently): uploading a GPU canvas to WebGL forces a readback and
+    // stalls the woven frame. No shadowBlur either; the bloom pass makes the glow.
     this.faceCanvas = document.createElement('canvas'); this.faceCanvas.width = 512; this.faceCanvas.height = 320;
+    this.faceCtx = this.faceCanvas.getContext('2d', { willReadFrequently: true });
     this.faceTex = new THREE.CanvasTexture(this.faceCanvas); this.faceTex.colorSpace = THREE.SRGBColorSpace;
     const faceMat = new THREE.MeshStandardMaterial({ color: 0x07080b, roughness: 0.12, metalness: 0.4, emissive: 0xffffff, emissiveMap: this.faceTex, emissiveIntensity: 1.7, envMapIntensity: 1.6 });
     const face = new THREE.Mesh(new THREE.SphereGeometry(0.1275, 40, 24, Math.PI / 2 - 0.95, 1.9, 0.95, 1.05), faceMat);
@@ -266,7 +269,12 @@ export class Ella {
     if (this.blinkT < 0) { this.blink = 0.16; this.blinkT = 2.2 + Math.random() * 3; }
     this.blink = Math.max(0, this.blink - dt);
     this.faceAcc = (this.faceAcc || 0) + dt;
-    if (this.faceAcc > 1 / 30) { this.faceAcc = 0; this.drawFace(); }
+    if (this.faceAcc > 1 / 20) {
+      this.faceAcc = 0;
+      // redraw only when the picture changes
+      const key = `${this.mood}|${Math.round((this.gaze?.x || 0) * 10)}|${Math.round((this.gaze?.y || 0) * 10)}|${this.blink > 0 ? Math.round(this.blink * 40) : 0}|${this.talk > 0 ? Math.round(this.t * 20) : 0}`;
+      if (key !== this.faceKey) { this.faceKey = key; this.drawFace(); }
+    }
     const pulse = this.talk > 0 ? 1.2 + Math.abs(Math.sin(this.t * 11)) * 2.4 : 1 + Math.sin(this.t * 2) * 0.3;
     this.chestMat.emissiveIntensity = pulse;
     this.antTip.material.emissiveIntensity = 1.5 + Math.sin(this.t * 3) * 1;
@@ -313,7 +321,7 @@ export class Ella {
   }
 
   drawFace() {
-    const g = this.faceCanvas.getContext('2d');
+    const g = this.faceCtx;
     const W = 512, H = 320;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
@@ -321,7 +329,6 @@ export class Ella {
     const amber = '#ffb04a', pink = '#ff6fae';
     const mood = this.mood;
     const blink = this.blink > 0 ? Math.abs(Math.sin((this.blink / 0.16) * Math.PI)) : 0;
-    g.shadowColor = amber; g.shadowBlur = 26;
     g.fillStyle = amber; g.strokeStyle = amber; g.lineCap = 'round';
     const eye = (cx, cy, kind) => {
       cx += gx; cy += gy;
@@ -333,12 +340,12 @@ export class Ella {
         g.lineWidth = 10; g.beginPath(); g.arc(cx, cy, 34, 0, Math.PI * 2); g.stroke();
         g.beginPath(); g.arc(cx, cy, 14, 0, Math.PI * 2); g.fill();
       } else if (kind === 'love') {
-        g.save(); g.fillStyle = pink; g.shadowColor = pink; g.translate(cx, cy);
+        g.save(); g.fillStyle = pink; g.translate(cx, cy);
         g.beginPath(); g.moveTo(0, 26); g.bezierCurveTo(-46, -4, -26, -40, 0, -16); g.bezierCurveTo(26, -40, 46, -4, 0, 26); g.fill(); g.restore();
       } else {
         const h = 66 * (1 - blink) + 4;
         g.beginPath(); g.roundRect(cx - 24, cy - h / 2, 48, h, 22); g.fill();
-        if (h > 30) { g.save(); g.shadowBlur = 0; g.fillStyle = 'rgba(255,255,255,0.75)'; g.beginPath(); g.arc(cx + 8, cy - h * 0.22, 7, 0, Math.PI * 2); g.fill(); g.restore(); }
+        if (h > 30) { g.save(); g.fillStyle = 'rgba(255,255,255,0.75)'; g.beginPath(); g.arc(cx + 8, cy - h * 0.22, 7, 0, Math.PI * 2); g.fill(); g.restore(); }
       }
     };
     const k = mood === 'wink';
@@ -346,7 +353,7 @@ export class Ella {
     eye(336, 140, k ? 'happy' : mood);
     // cheeks
     if (mood === 'happy' || mood === 'love' || mood === 'wink') {
-      g.save(); g.shadowBlur = 30; g.shadowColor = pink; g.fillStyle = 'rgba(255,110,170,0.45)';
+      g.save(); g.fillStyle = 'rgba(255,110,170,0.45)';
       g.beginPath(); g.ellipse(120 + gx * 0.5, 200 + gy * 0.5, 30, 12, 0, 0, Math.PI * 2); g.fill();
       g.beginPath(); g.ellipse(392 + gx * 0.5, 200 + gy * 0.5, 30, 12, 0, 0, Math.PI * 2); g.fill();
       g.restore();
