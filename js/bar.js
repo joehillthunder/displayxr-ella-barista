@@ -27,7 +27,7 @@ export function unitPoint(U, x, y, z) {
 export const PF_YAW = -Math.PI / 2;
 export const P = {
   groupHead: unitPoint(MACH, -0.5, C + 0.255, 0.105), // locked portafilter basket centre
-  drip: unitPoint(MACH, -0.5, C + 0.036, 0.12), // a glass's base under the group head
+  drip: unitPoint(MACH, -0.5, C + 0.036, 0.13), // a glass's base under the group head (its back rim clears the machine front)
   button: unitPoint(MACH, -0.38, C + 0.4, 0.075),
   wandTip: unitPoint(MACH, -0.33, C + 0.13, 0.16),
   steamPitcher: unitPoint(MACH, -0.33, C + 0.042, 0.16), // pitcher base under the wand

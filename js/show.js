@@ -16,6 +16,7 @@ import { DRINKS, DRINK_IDS } from './drinks.js';
 import { Portafilter, Pitcher, Kettle, Stream, Steam, Beans, Labels } from './props.js';
 import { clamp, smooth } from './util.js';
 import { loadModel, fit, dress } from './assets.js';
+import { Physics } from './physics.js';
 import { EllaSkin } from './ellaskin.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -55,6 +56,7 @@ export class Show {
     this.kettle.group.rotation.y = 0.0;
     this.tamper = { group: this.bar.tamper, grip: V(0, 0.07, 0), home: this.bar.tamper.position.clone() };
     this.ella.restProps = [this.kettle, this.pitcher];
+    this.phys = this.buildPhysics();
     this.streams = [new Stream(this.scene, 0x3a1a0a, 0.0022), new Stream(this.scene, 0x3a1a0a, 0.0022)];
     this.pourStream = new Stream(this.scene, 0xf1e8dc, 0.004);
     this.grounds = new Stream(this.scene, 0x4a2410, 0.006);
@@ -67,12 +69,14 @@ export class Show {
       g.group.position.set(GALLERY_X[i], this.bar.galleryH(i) + this.baseOffset(g), GALLERY_Z);
       g.home = g.group.position.clone();
       g.lift = 0;
+      this.phys.body(g, 'gallery' + i, this.glassBody(g));
       this.scene.add(g.group);
       return g;
     });
     this.glass = null; // the glass being made / showcased
     this.models = {};
     this.errLog = {}; // action → worst palm-to-target miss (m), for tests
+    this.physLog = {}; // prop overlaps / unsupported props (m), for tests
     this.penLog = {}; // action → worst arm depth inside an obstacle (m), with ella.measure on
     if (opts.assets !== false) this.ready = this.loadAssets(opts.assetList);
     // the room environment is a bright studio: scale its reflections down once for every material in the scene
@@ -178,6 +182,77 @@ export class Show {
     else E.reach(hand, close.lerp(to, smooth(seg(k, 0.7, 1))), { rate: 12 });
   }
 
+  /**
+   * The bar as physics sees it (js/physics.js): solid boxes props must not pass through, flat
+   * surfaces they can stand on, and a cylinder for every prop.
+   */
+  buildPhysics() {
+    const ph = new Physics(), B = this.bar;
+    for (const [obj, c, h] of B.obstacles) ph.box(obj === B.machine ? 'machine' : 'grinder', obj, c, h);
+    ph.box('counter', null, V(0, C - 0.02, 0.2), V(1.49, 0.02, 0.33));
+    ph.box('rack', null, V(P.rack.x, C + 0.011, P.rack.z), V(0.13, 0.011, 0.1));
+    ph.box('turntable', B.turntable, V(0, -0.008, 0), V(0.1, 0.008, 0.1));
+    ph.box('pastry plate', null, V(-1.27, C + 0.007, 0.3), V(0.13, 0.007, 0.13));
+    GALLERY_X.forEach((x, i) => ph.box('riser', null, V(x, (C + B.galleryH(i)) / 2, GALLERY_Z), V(0.065, (B.galleryH(i) - C) / 2, 0.08)));
+    ph.rect('counter', C, 0, 0.2, 1.49, 0.33);
+    ph.disc('drip tray', P.drip.y, P.drip.x, P.drip.z, 0.075);
+    ph.rect('rack', C + 0.022, P.rack.x, P.rack.z, 0.13, 0.1);
+    ph.disc('turntable', () => B.turntable.position.y, P.turntable.x, P.turntable.z, 0.1);
+    ph.rect('tamping mat', C + 0.012, P.tamperHome.x, P.tamperHome.z, 0.06, 0.06);
+    ph.disc('pastry plate', C + 0.014, -1.27, 0.3, 0.13);
+    GALLERY_X.forEach((x, i) => ph.rect('riser', B.galleryH(i), x, GALLERY_Z, 0.065, 0.08));
+    ph.body(this.pitcher, 'pitcher', { r: 0.045, h: 0.125 });
+    ph.body(this.kettle, 'kettle', { r: 0.065, h: 0.13 });
+    ph.body(this.tamper, 'tamper', { r: 0.029, h: 0.09, bottom: 0.006 });
+    ph.body(this.pf, 'portafilter', { r: 0.037, h: 0.045, bottom: 0.03 });
+    ph.onLand = (prop, v) => { if (v > 0.05) this.audio?.thunk(); };
+    return ph;
+  }
+
+  glassBody(g) {
+    const r = Math.max(...g.v.profile.map((q) => q[1])) + 0.003;
+    return { r, h: g.v.H, bottom: this.baseOffset(g) };
+  }
+
+  /**
+   * Setting something down: the hand target that holds `prop` 4 mm above `goal` (where its origin
+   * rests), so that on release it drops onto the surface rather than snapping there.
+   */
+  setDown(hand, goal) { return goal.clone().add(V(0, 0.004, 0)).sub(this.ella.hands[hand].offset); }
+  /** True once a held prop hangs over its resting spot (within 6 mm), ready to let go. */
+  over(prop, goal) { const p = prop.group.position; return Math.hypot(p.x - goal.x, p.z - goal.z) < 0.006 && Math.abs(p.y - goal.y - 0.004) < 0.008; }
+  /** Let go of `prop` from `hand`: it falls onto whatever is under it. */
+  letGo(hand, prop) { this.ella.release(hand); this.phys.drop(prop); }
+
+  dripGoal() { return P.drip.clone().add(V(0, this.baseOffset(this.glass), 0)); }
+  ttGoal() { return P.turntable.clone().add(V(0, this.baseOffset(this.glass), 0)); }
+
+  /**
+   * Test log (show.physLog): anything a prop is inside, deeper than 4 mm, and any prop at rest that
+   * floats, sinks or overhangs its support. Keyed by drink:action:prop:what.
+   */
+  physCheck() {
+    const E = this.ella, ph = this.phys, a = this.job?.actions[this.job.i];
+    if (a?.name === 'hatch') return; // the turntable carries the old glass down through its hole
+    const held = (p) => E.hands.L.held === p || E.hands.R.held === p;
+    const log = (key, v) => { this.physLog[key] = Math.max(this.physLog[key] || 0, +v.toFixed(3)); };
+    const at = `${this.job?.drink || this.job?.kind || 'idle'}:${a?.name}`;
+    for (const [prop, b] of ph.bodies) {
+      if (b.falling || prop.lift > 0.001) continue;
+      const o = ph.overlap(prop, (other) => held(other) && held(prop));
+      // the portafilter's basket belongs inside the group head throat and the grinder fork
+      const pp = prop.group.position;
+      const seated = prop === this.pf && ((o.what === 'machine' && Math.hypot(pp.x - P.groupHead.x, pp.z - P.groupHead.z) < 0.02 && pp.y > P.groupHead.y - 0.02)
+        || (o.what === 'grinder' && Math.hypot(pp.x - P.chute.x, pp.z - P.chute.z) < 0.012));
+      if (o.depth > 0.004 && !seated) log(`${at}:${b.name}:${o.what}`, o.depth);
+      if (held(prop) || prop === this.pf) continue;
+      const p = prop.group.position, s = ph.supportAt(prop, p.x, p.z);
+      const gap = p.y - b.bottom - s.top;
+      if (Math.abs(gap) > 0.003) log(`${at}:${b.name}:${gap > 0 ? 'floating' : 'sunk'}`, Math.abs(gap));
+      if (!s.stable) log(`${at}:${b.name}:off ${s.name}`, 1);
+    }
+  }
+
   /** A glass's origin is its inside floor: lift it by its base thickness (and saucer). */
   baseOffset(g) { return g.v.base + (g.v.saucer ? 0.006 : 0); }
 
@@ -254,7 +329,8 @@ export class Show {
       if (!a.started) { a.started = true; a.t = 0; a.begin?.(); this.hud?.stages(job); }
       a.t += dt;
       a.tick?.(Math.min(1, a.t / a.dur), dt);
-      if (a.t >= a.dur) {
+      if (a.t >= a.dur && (!a.until || a.until() || a.t >= a.dur + 2)) {
+        if (a.until && !a.until()) this.placeMiss = { at: `${job.drink}:${a.name}`, t: +a.t.toFixed(2) };
         a.end?.();
         job.i++;
         if (job.i >= job.actions.length) { this.finishJob(); }
@@ -280,6 +356,8 @@ export class Show {
       if (g.liftTarget) g.group.rotation.y += dt * 0.8; else g.group.rotation.y *= 1 - Math.min(1, dt * 2);
     }
     this.ella.update(dt);
+    this.phys.step(dt);
+    this.physCheck();
     const dr = this.models.drone;
     if (dr) {
       dr.position.set(this.droneHome.x + Math.sin(this.clock * 0.31) * 0.12, this.droneHome.y + Math.sin(this.clock * 1.3) * 0.025, this.droneHome.z + Math.sin(this.clock * 0.23) * 0.05);
@@ -360,7 +438,7 @@ export class Show {
         const dy = k < 0.5 ? -smooth(k * 2) * 0.14 : -0.14 * (1 - smooth((k - 0.5) * 2));
         tt.position.y = P.turntable.y + dy;
         if (this.glass && k < 0.5) this.glass.group.position.y = P.turntable.y + dy + this.baseOffset(this.glass);
-        if (k >= 0.5 && this.glass) { this.glass.dispose(); this.glass = null; }
+        if (k >= 0.5 && this.glass) { this.phys.remove(this.glass); this.glass.dispose(); this.glass = null; }
       },
       end: () => { this.bar.turntable.position.y = P.turntable.y; },
     });
@@ -404,6 +482,7 @@ export class Show {
         const g = (this.glass = new Glass(d));
         g.group.position.copy(P.rack); g.group.position.y += this.baseOffset(g);
         this.scene.add(g.group);
+        this.phys.body(g, 'glass', this.glassBody(g));
         g.grip = this.glassGrip('R');
         E.tx = STATION_X.rack; E.lookTarget = P.rack.clone();
         E.reach('R', this.ella.gripTarget(g, g.group.position), { curl: 0.3 });
@@ -414,12 +493,12 @@ export class Show {
     add('cup', 'place glass', 1.7, {
       begin: () => {
         E.tx = STATION_X.machine; E.lookTarget = P.drip.clone();
-        const pos = P.drip.clone(); pos.y += this.baseOffset(this.glass);
         // the hand keeps its grab offset: aim it where the glass origin minus that offset lands
-        E.reach('R', pos.clone().sub(E.hands.R.offset), { rate: 6 });
+        E.reach('R', this.setDown('R', this.dripGoal()), { rate: 6 });
         this.shot = 'machine';
       },
-      end: () => { E.release('R'); this.glass.group.position.copy(P.drip); this.glass.group.position.y += this.baseOffset(this.glass); this.audio?.thunk(); },
+      until: () => this.over(this.glass, this.dripGoal()),
+      end: () => this.letGo('R', this.glass),
     });
   }
 
@@ -429,8 +508,15 @@ export class Show {
       begin: () => { E.tx = STATION_X.machine; E.lookTarget = P.groupHead.clone(); E.reach('R', E.gripTarget(pf, pf.group.position), { curl: 0.3 }); this.shot = 'machine'; },
       end: () => { E.grab('R', pf); this.audio?.click(); },
     });
-    add('grind', 'remove', 0.9, {
-      tick: (k) => { pf.group.rotation.y = PF_YAW - 0.4 * smooth(Math.min(1, k * 2)); E.reach('R', P.groupHead.clone().add(V(0.06 * smooth(k), -0.07 * smooth(k), 0)).sub(E.hands.R.offset), { rate: 9 }); },
+    add('grind', 'remove', 1.2, {
+      // twist to unlock, drop 1.5 cm out of the group head, then slide straight out toward Ella: level,
+      // so it clears the rim of a tall glass already waiting under the spouts
+      tick: (k) => {
+        pf.group.rotation.y = PF_YAW - 0.4 * smooth(seg(k, 0, 0.3));
+        const down = 0.015 * smooth(seg(k, 0.35, 0.5)), out = 0.12 * smooth(seg(k, 0.55, 1));
+        // a firm wrist while twisting: the basket turns in place in the group head, only the handle swings
+        E.reach('R', P.groupHead.clone().add(V(out, -down, 0)).sub(E.hands.R.offset), { rate: k < 0.35 ? 30 : 10 });
+      },
     });
     add('grind', 'to grinder', 2.6, {
       // around the machine's back corner, not through it: pull the portafilter in, carry it along
@@ -460,19 +546,24 @@ export class Show {
           if (press < 0.004 && !this.tampSound) { this.tampSound = true; this.audio?.thunk(); }
           if (press > 0.01) this.tampSound = false;
         }
-        if (k >= 0.85) E.reach('L', E.gripTarget(T, T.home), { rate: 9 });
+        if (k >= 0.85) E.reach('L', this.setDown('L', T.home), { rate: 9 });
       },
-      end: () => { E.release('L'); this.tamper.group.position.copy(this.tamper.home); E.reach('L', null); },
+      until: () => this.over(this.tamper, this.tamper.home),
+      end: () => { this.letGo('L', this.tamper); E.reach('L', null); },
     });
     add('grind', 'lock in', 3.2, {
       begin: () => { E.lookTarget = P.groupHead.clone(); this.carryFrom = E.hands.R.pos.clone(); },
       tick: (k) => {
-        const below = P.groupHead.clone().add(V(0.05, -0.06, 0));
-        if (k < 0.7) this.carry('R', k / 0.7, STATION_X.machine, below.clone().sub(E.hands.R.offset));
-        else E.reach('R', below.lerp(P.groupHead, smooth(seg(k, 0.72, 0.88))).sub(E.hands.R.offset), { rate: 10 });
+        // the reverse of 'remove': arrive level with the group head 12 cm out, slide in, lift into the lock
+        const out = P.groupHead.clone().add(V(0.12, -0.015, 0)), under = P.groupHead.clone().add(V(0, -0.015, 0));
+        if (k < 0.6) this.carry('R', k / 0.6, STATION_X.machine, out.clone().sub(E.hands.R.offset));
+        else if (k < 0.8) E.reach('R', out.lerp(under, smooth(seg(k, 0.6, 0.8))).sub(E.hands.R.offset), { rate: 12 });
+        else E.reach('R', under.lerp(P.groupHead, smooth(seg(k, 0.8, 0.9))).sub(E.hands.R.offset), { rate: 30 });
         pf.group.rotation.y = PF_YAW - (k > 0.8 ? 0.4 * (1 - smooth(seg(k, 0.8, 1))) : 0.4 * smooth(seg(k, 0.6, 0.8)));
       },
-      end: () => { E.release('R'); pf.group.position.copy(P.groupHead); pf.group.rotation.y = PF_YAW; this.audio?.thunk(); E.reach('R', null); },
+      until: () => pf.group.position.distanceTo(P.groupHead) < 0.008,
+      // the bayonet lock seats it in the group head: it hangs there, so no gravity
+      end: () => { E.release('R'); pf.group.position.copy(P.groupHead); pf.group.rotation.y = PF_YAW; this.phys.fix(pf); this.audio?.thunk(); E.reach('R', null); },
     });
   }
 
@@ -588,14 +679,15 @@ export class Show {
     add(kind === 'water' ? 'water' : 'pour', 'put down', 1.5, {
       begin: () => {
         E.tx = backToMachine ? -0.3 : 0;
-        E.reach('R', (tool === this.kettle ? P.kettleHome : P.pitcherHome).clone().sub(E.hands.R.offset), { rate: 5 });
-        if (backToMachine) { const pos = P.drip.clone(); pos.y += this.baseOffset(this.glass); E.reach('L', pos.sub(E.hands.L.offset), { rate: 5 }); E.lookTarget = P.drip.clone(); }
+        E.reach('R', this.setDown('R', tool === this.kettle ? P.kettleHome : P.pitcherHome), { rate: 5 });
+        if (backToMachine) { E.reach('L', this.setDown('L', this.dripGoal()), { rate: 5 }); E.lookTarget = P.drip.clone(); }
       },
+      until: () => this.over(tool, tool === this.kettle ? P.kettleHome : P.pitcherHome) && (!backToMachine || this.over(this.glass, this.dripGoal())),
       end: () => {
-        E.release('R'); tool.group.position.copy(tool === this.kettle ? P.kettleHome : P.pitcherHome); tool.group.rotation.set(0, 0, 0);
+        tool.group.rotation.set(0, 0, 0);
+        this.letGo('R', tool);
         E.reach('R', null);
-        if (backToMachine) { E.release('L'); this.glass.group.position.copy(P.drip); this.glass.group.position.y += this.baseOffset(this.glass); E.reach('L', null); }
-        this.audio?.thunk();
+        if (backToMachine) { this.letGo('L', this.glass); E.reach('L', null); }
       },
     });
   }
@@ -619,12 +711,12 @@ export class Show {
     add('serve', 'serve', 1.9, {
       begin: () => {
         E.tx = hand === 'L' ? 0.12 : -0.12; E.tlean = 0.12; E.lookTarget = P.turntable.clone().add(V(0, 0.05, 0));
-        const pos = P.turntable.clone(); pos.y += this.baseOffset(this.glass);
-        E.reach(hand, pos.sub(E.hands[hand].offset), { rate: 4 });
+        E.reach(hand, this.setDown(hand, this.ttGoal()), { rate: 4 });
         this.shot = 'showcase';
       },
+      until: () => this.over(this.glass, this.ttGoal()),
       end: () => {
-        E.release(hand); this.glass.group.position.copy(P.turntable); this.glass.group.position.y += this.baseOffset(this.glass);
+        this.letGo(hand, this.glass);
         E.reach(hand, null); E.tlean = 0; this.audio?.chime();
       },
     });

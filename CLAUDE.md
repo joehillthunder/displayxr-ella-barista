@@ -81,6 +81,18 @@ Ella is not walking (Tripo body: ≤ 6 cm, brief). Set `ella.show.ella.measure =
 the worst depth of an arm inside an obstacle per action (expect none for the machine or grinder; ≤ 3 cm grazes
 of her own torso). Wait for `ella.show.ready` (a promise) before testing with models.
 
+## Prop physics (js/physics.js)
+
+- Props are upright cylinders; the machine, grinder, counter, rack, turntable, riser and pastry plate are
+  solid boxes; counter, drip tray, rack, turntable, tamping mat, plate and riser blocks are support surfaces.
+- Never snap a prop into place on release. Set it down with `setDown(hand, goal)` (hovers 4 mm above), give
+  the action `until: () => this.over(prop, goal)` (the runner waits up to 2 s), then `letGo(hand, prop)`:
+  it falls onto the support below. Only the portafilter's bayonet lock snaps (`phys.fix`, no gravity).
+- Portafilter moves are level: twist (firm wrist, rate 30), drop 1.5 cm, slide 12 cm out; lock-in reverses
+  it. Going down/up near the group head hits a tall glass waiting under it.
+- `show.physLog` (always on): prop inside anything > 4 mm, or a resting prop floating, sunk or off its
+  support, per drink:action:prop:what. Expect `{}` for all five drinks, and `show.placeMiss` null.
+
 ## Performance (measured on the Leia panel, DisplayXR Browser)
 
 - **No CSS `backdrop-filter`** on HUD panels: over the full woven canvas it cost ~45 fps (10 → 54 fps).
