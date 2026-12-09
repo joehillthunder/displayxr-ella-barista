@@ -15,6 +15,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument('src'); ap.add_argument('dst')
 ap.add_argument('--tris', type=int, default=25000)
 ap.add_argument('--tex', type=int, default=1024)
+ap.add_argument('--color-tex', type=int, default=0, help='max size for the base-colour map (default: --tex)')
+ap.add_argument('--quality', type=int, default=75, help='WebP quality; the body needs ~92 to stay sharp')
 ap.add_argument('--yaw', type=float, default=0.0, help='degrees to turn so the character faces +Z in glTF (Tripo exports face +X: use -90)')
 a = ap.parse_args(argv)
 
@@ -60,8 +62,9 @@ if total > a.tris:
 
 for img in bpy.data.images:
     w, h = img.size
-    if max(w, h) > a.tex:
-        k = a.tex / max(w, h)
+    cap = a.color_tex if a.color_tex and img.name.lower().startswith(('color', 'basecolor', 'albedo')) else a.tex
+    if max(w, h) > cap:
+        k = cap / max(w, h)
         img.scale(max(1, int(w * k)), max(1, int(h * k)))
 
 for act in list(bpy.data.actions):
@@ -71,7 +74,7 @@ os.makedirs(os.path.dirname(os.path.abspath(a.dst)), exist_ok=True)
 bpy.ops.export_scene.gltf(
     filepath=os.path.abspath(a.dst), export_format='GLB',
     export_skins=True, export_animations=False, export_morph=False,
-    export_image_format='WEBP', export_draco_mesh_compression_enable=True,
+    export_image_format='WEBP', export_image_quality=a.quality, export_draco_mesh_compression_enable=True,
     export_draco_mesh_compression_level=7, export_apply=False,
 )
 report = {

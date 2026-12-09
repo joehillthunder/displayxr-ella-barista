@@ -46,13 +46,26 @@ glasses-free 3D (DisplayXR inline-3D SDK); also runs 2D. Inspired by a photo of 
 - Ella's arm lengths are `ella.L1/L2` (the Tripo body's are shorter: 0.283/0.252). When a hand target is out of
   reach she leans in automatically (`autoLean`). The kettle has its own *fetch kettle* step because it is out of
   reach from the machine.
+- **Arm physics.** The machine and grinder are built facing +z, then turned on pivots (`MACH`, `GRIND` in
+  bar.js, `unitPoint()` maps build-frame points) so their fronts face +x toward Ella: she works them from the
+  side, never through them. The portafilter handle points +x (`PF_YAW`). Rules the IK keeps:
+  - each hand stays on its own side of her body (targets past the midline are clamped);
+  - she turns (`autoYaw`) so each target sits in front of the shoulder of the hand doing the work;
+  - the elbow swings around the shoulder→wrist line (`choosePole`) to keep the upper arm and forearm out of
+    `bar.obstacles` (machine and grinder bodies) and, softly, her own torso (measured from the mesh);
+  - resting hands are pulled clear of obstacles and of the kettle and pitcher (`clearOf`);
+  - held props follow the actual palm, not the requested point, and turn with their own yaw;
+  - items move between stations with `show.carry()`: pulled in beside her hip, walked, then reached out.
+- Tripo rigs name arms anatomically (the character's left arm is on +x); `EllaSkin` matches the arm chains to
+  Ella's L (−x) and R (+x) by shoulder position, and aims bones with full frames (bone direction + elbow hinge)
+  so the arm twist reads like a real elbow.
 
 ## Tripo models
 
 `TRIPO_API_KEY=… python tools/tripo_generate.py OUTDIR [names]` (prompts in the script; `name=TASK_ID` resumes a
 task). **Never write the key into a file**: the repo is public. Prep raw downloads with Blender 5.3:
 `blender -b --factory-startup -P tools/blender/prep_prop.py -- IN OUT --tris 20000 --tex 1024 [--yaw DEG]`
-(rigged: `prep_character.py`). Models must face +z after prep (check with `tools/viewer.html`). The machine
+(rigged: `prep_character.py`; Ella uses `--tris 45000 --tex 2048 --color-tex 4096 --quality 92 --yaw -90`: lossy WebP at the default quality blurs her). Models must face +z after prep (check with `tools/viewer.html`). The machine
 model had a baked-in portafilter, cut out with `cut_boxes.py`; the procedural portafilter, wand and buttons
 stay on top of it. `show.loadAssets()` places each model where its stand-in was; `?assets=ella,drone` loads a
 subset (handy for perf bisecting).
@@ -63,8 +76,10 @@ Serve the folder and drive headless Chrome over CDP (Python + websocket-client; 
 module edits look stale). `ella.show.order(id); ella.show.simulate(sec)` → `status()` has job/stage/action,
 glass fill/art/location and `maxErr` (palm-to-target miss; only waves into the air may exceed 2 cm).
 Each drink takes ~55–65 s; all five should end `on: 'turntable'` with fill ≈ the drink's layer total.
-`show.errLog` records the worst miss per drink:action:hand while a prop is held or a drink is being made (Tripo
-body: all ≤ 5.5 cm). Wait for `ella.show.ready` (a promise) before testing with models.
+`show.errLog` records the worst miss per drink:action:hand while a prop is held or a drink is being made and
+Ella is not walking (Tripo body: ≤ 6 cm, brief). Set `ella.show.ella.measure = true` to fill `show.penLog`:
+the worst depth of an arm inside an obstacle per action (expect none for the machine or grinder; ≤ 3 cm grazes
+of her own torso). Wait for `ella.show.ready` (a promise) before testing with models.
 
 ## Performance (measured on the Leia panel, DisplayXR Browser)
 
@@ -72,4 +87,4 @@ body: all ≤ 5.5 cm). Wait for `ella.show.ready` (a promise) before testing wit
 - Live canvases that feed textures (face, gauge) use `getContext('2d', { willReadFrequently: true })`, no
   `shadowBlur`, and redraw only on change: a GPU canvas upload stalls the woven frame (4.8 → 10 fps).
 - Result: 60 fps woven at High (5120×1440 SBS) with bloom, shadows and the full scene.
-- With all Tripo models (Ella rigged, ~120k tris total, Draco + WebP, 1.9 MB): 57–59 fps woven (`?noassets` 59).
+- With all Tripo models (Ella rigged, 40k tris, 4096 colour map; 2.9 MB of models): 59.5 fps woven (`?noassets` 59).

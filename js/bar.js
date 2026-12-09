@@ -12,22 +12,36 @@ export const C = 0.95; // counter top height
 export const ELLA_Z = -0.27;
 
 // Station points (world). Ella's root x for each is in STATION_X.
+// The machine and the grinder are built facing +z around an "old" centre and then turned on a pivot
+// so their working fronts face +x, toward Ella's side of the counter: she stands to their right and
+// reaches the group head, wand, buttons and chute from the front like a barista, never through the
+// body. The viewer sees them in profile (copper side panel, group head, shot pouring into the glass).
+export const MACH = { x: -0.72, z: 0.2, yaw: Math.PI / 2, ox: -0.5, oz: -0.07 };
+export const GRIND = { x: -1.25, z: 0.0, yaw: Math.PI / 2, ox: -1.02, oz: -0.01 };
+/** Map a point given in a unit's build frame (facing +z, centred on ox/oz) to the world. */
+export function unitPoint(U, x, y, z) {
+  const lx = x - U.ox, lz = z - U.oz, c = Math.cos(U.yaw), s = Math.sin(U.yaw);
+  return new THREE.Vector3(U.x + lx * c + lz * s, y, U.z - lx * s + lz * c);
+}
+/** Portafilter yaw: handle (its -z) pointing out of the machine / grinder front, toward Ella (+x). */
+export const PF_YAW = -Math.PI / 2;
 export const P = {
-  groupHead: new THREE.Vector3(-0.5, C + 0.255, 0.105), // locked portafilter basket centre
-  drip: new THREE.Vector3(-0.5, C + 0.036, 0.12), // a glass's base under the group head
-  button: new THREE.Vector3(-0.66, C + 0.355, 0.075),
-  wandTip: new THREE.Vector3(-0.205, C + 0.13, 0.16),
-  steamPitcher: new THREE.Vector3(-0.205, C + 0.042, 0.16), // pitcher base under the wand
+  groupHead: unitPoint(MACH, -0.5, C + 0.255, 0.105), // locked portafilter basket centre
+  drip: unitPoint(MACH, -0.5, C + 0.036, 0.12), // a glass's base under the group head
+  button: unitPoint(MACH, -0.38, C + 0.4, 0.075),
+  wandTip: unitPoint(MACH, -0.33, C + 0.13, 0.16),
+  steamPitcher: unitPoint(MACH, -0.33, C + 0.042, 0.16), // pitcher base under the wand
   pitcherHome: new THREE.Vector3(-0.13, C, -0.02),
   kettleHome: new THREE.Vector3(0.15, C, -0.03),
   rack: new THREE.Vector3(0.42, C + 0.022, 0.02),
-  chute: new THREE.Vector3(-1.02, C + 0.17, 0.1), // portafilter basket under the grinder
-  tamp: new THREE.Vector3(-0.82, C + 0.04, 0.14),
+  chute: unitPoint(GRIND, -1.02, C + 0.17, 0.1), // portafilter basket under the grinder
+  tamp: unitPoint(GRIND, -1.02, C + 0.12, 0.16), // portafilter held out of the fork while tamping
+  tamperHome: new THREE.Vector3(-1.09, C + 0.018, -0.085),
   pourGlass: new THREE.Vector3(-0.05, C + 0.1, 0.1),
   pourTool: new THREE.Vector3(0.075, C + 0.17, 0.1),
   turntable: new THREE.Vector3(0, C + 0.018, 0.25),
 };
-export const STATION_X = { center: 0, machine: -0.5, grinder: -0.86, rack: 0.3, gallery: 0.36, wand: -0.3 };
+export const STATION_X = { center: 0, machine: -0.3, grinder: -1.0, rack: 0.3, gallery: 0.36, wand: -0.26 };
 export const GALLERY_X = [0.62, 0.77, 0.92, 1.07, 1.22];
 export const GALLERY_Z = 0.17;
 
@@ -270,13 +284,13 @@ export function buildBar(stage, quality) {
   drawGauge(0);
   out.setGauge = (bar) => { if (Math.abs((out.gaugeBar ?? -1) - bar) > 0.25) { out.gaugeBar = bar; drawGauge(bar); } };
   const gauge = new THREE.Mesh(new THREE.CircleGeometry(0.045, 32), new THREE.MeshStandardMaterial({ map: gaugeTex, roughness: 0.2 }));
-  gauge.position.set(-0.34, C + 0.34, 0.081); mach.add(gauge);
+  gauge.position.set(-0.66, C + 0.34, 0.081); mach.add(gauge);
   const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.006, 8, 32), M.copper); bezel.position.copy(gauge.position); mach.add(bezel);
   // buttons
   out.buttons = [];
   for (let i = 0; i < 2; i++) {
     const b = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.01, 20).rotateX(Math.PI / 2), M.black);
-    b.position.set(-0.66 + i * 0.06, C + 0.355, 0.08);
+    b.position.set(-0.38 + i * 0.06, C + 0.4, 0.08);
     const r = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0025, 6, 24), new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff8a3d, emissiveIntensity: 1.5 }));
     r.position.copy(b.position); r.position.z += 0.004;
     mach.add(b, r); out.buttons.push(r);
@@ -285,13 +299,17 @@ export function buildBar(stage, quality) {
   const badge = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.04), new THREE.MeshBasicMaterial({ map: canvasTex(512, 128, (g, w, h) => { g.fillStyle = '#16110e'; g.fillRect(0, 0, w, h); g.fillStyle = '#e8a46a'; g.font = '700 74px Segoe UI'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('E L L A', w / 2, h / 2 + 4); }) }));
   badge.position.set(-0.5, C + 0.39, 0.081); mach.add(badge);
   // steam wand
-  const wandCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(-0.225, C + 0.34, 0.06), new THREE.Vector3(-0.21, C + 0.32, 0.12), new THREE.Vector3(-0.205, C + 0.24, 0.155), P.wandTip.clone()]);
+  const wandCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(-0.345, C + 0.34, 0.06), new THREE.Vector3(-0.335, C + 0.32, 0.12), new THREE.Vector3(-0.33, C + 0.24, 0.155), new THREE.Vector3(-0.33, C + 0.13, 0.16)]);
   const wand = new THREE.Mesh(new THREE.TubeGeometry(wandCurve, 24, 0.006, 8), M.steel);
   mach.add(wand);
   out.wand = wand;
   mach.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  scene.add(mach);
-  out.machine = mach;
+  const machPivot = new THREE.Group();
+  machPivot.position.set(MACH.x, 0, MACH.z); machPivot.rotation.y = MACH.yaw;
+  mach.position.set(-MACH.ox, 0, -MACH.oz);
+  machPivot.add(mach);
+  scene.add(machPivot);
+  out.machine = mach; // children are in the build frame (facing +z, centred on MACH.ox/oz)
   out.machShell = [body, cap, sideL, sideR, ledge, badge, gauge, bezel, ...out.buttons, ...mach.children.filter((o) => o.geometry?.type === 'CylinderGeometry' && o.position.y > C + 0.45)];
 
   // ── grinder ──
@@ -308,18 +326,27 @@ export function buildBar(stage, quality) {
   const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.015, 24), M.black); lid.position.set(-1.02, C + 0.468, -0.03);
   grinder.add(gBase, gBody, gHead, chute, fork, hopper, beansIn, lid);
   grinder.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  scene.add(grinder);
+  const grindPivot = new THREE.Group();
+  grindPivot.position.set(GRIND.x, 0, GRIND.z); grindPivot.rotation.y = GRIND.yaw;
+  grinder.position.set(-GRIND.ox, 0, -GRIND.oz);
+  grindPivot.add(grinder);
+  scene.add(grindPivot);
   out.grinder = grinder;
   out.grinderHead = gHead;
+  // bodies Ella's arms must not pass through, as boxes in each unit's build frame: [unit group, centre, half size]
+  out.obstacles = [
+    [mach, new THREE.Vector3(-0.5, C + 0.235, -0.07), new THREE.Vector3(0.24, 0.235, 0.15)],
+    [grinder, new THREE.Vector3(-1.02, C + 0.24, -0.035), new THREE.Vector3(0.09, 0.24, 0.1)],
+  ];
   // tamping mat
   const mat = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.012, 0.12), new THREE.MeshStandardMaterial({ color: 0x3a2a22, roughness: 0.9 }));
-  mat.position.set(P.tamp.x, C + 0.006, P.tamp.z); scene.add(mat);
+  mat.position.set(P.tamperHome.x, C + 0.006, P.tamperHome.z); scene.add(mat);
   const tamper = new THREE.Group();
   const tBase = new THREE.Mesh(new THREE.CylinderGeometry(0.029, 0.029, 0.012, 24), M.steel);
   const tHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.02, 0.06, 16), M.wood); tHandle.position.y = 0.036;
   const tKnob = new THREE.Mesh(new THREE.SphereGeometry(0.022, 16, 12), M.wood); tKnob.position.y = 0.07;
   tamper.add(tBase, tHandle, tKnob);
-  tamper.position.set(P.tamp.x - 0.04, C + 0.018, P.tamp.z - 0.06);
+  tamper.position.copy(P.tamperHome);
   tamper.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   scene.add(tamper);
   out.tamper = tamper;

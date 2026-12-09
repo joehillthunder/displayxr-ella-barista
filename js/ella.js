@@ -20,6 +20,9 @@ const WAIST_Y = 1.0;
 const Y = new THREE.Vector3(0, 1, 0);
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Matrix4();
+const _e = new THREE.Vector3(), _f = new THREE.Vector3(), _g = new THREE.Vector3(), _h = new THREE.Vector3(), _i = new THREE.Vector3(), _j = new THREE.Vector3(), _k = new THREE.Vector3(), _l = new THREE.Vector3(), _l2 = new THREE.Vector3();
+const _k2 = new THREE.Vector3();
+const _m2 = new THREE.Matrix4(), _m3 = new THREE.Matrix4();
 
 function damp(cur, target, rate, dt) { return cur + (target - cur) * (1 - Math.exp(-rate * dt)); }
 
@@ -201,6 +204,21 @@ export class Ella {
     return this.toWorld(_a.set(s * 0.19, 0.12 + sw, 0.17), out);
   }
 
+  /** A resting hand must not sit inside the machine or grinder: pull `p` back toward the shoulder until clear. */
+  clearOf(p, S) {
+    if (!S || !this.obstacles?.length) return p;
+    const boxes = this.obstacleBoxes();
+    // props on the counter (not held) count too: a resting hand should not sit on the kettle
+    const inProp = (q) => (this.restProps || []).some((pr) => {
+      if (this.hands.L.held === pr || this.hands.R.held === pr) return false;
+      const c = pr.group.position;
+      return Math.abs(q.x - c.x) < 0.13 && Math.abs(q.z - c.z) < 0.1 && q.y < c.y + 0.24;
+    });
+    const from = _f.copy(p);
+    for (let i = 0; i < 12 && (this.penetration(p, boxes, true) > 0 || inProp(p)); i++) p.lerpVectors(from, S, (i + 1) / 14);
+    return p;
+  }
+
   /** Point `hand` ('L' | 'R') at a world target, or back to rest with null. */
   reach(hand, target, { curl, rate, palm } = {}) {
     const h = this.hands[hand];
@@ -215,6 +233,7 @@ export class Ella {
     h.held = prop;
     prop.group.updateMatrixWorld();
     h.offset.copy(prop.group.position).sub(h.pos);
+    h.offset0 = h.offset.clone(); h.yaw0 = prop.group.rotation.y;
     h.tcurl = 0.85;
   }
 
@@ -240,7 +259,20 @@ export class Ella {
   update(dt) {
     this.t += dt;
     this.x = damp(this.x, this.tx, 2.6, dt);
-    this.yaw = damp(this.yaw, this.tyaw, 3, dt);
+    // turn toward the work: the mean bearing of the hand targets (a barista faces what she handles)
+    // (each hand's target brought in front of that hand's shoulder, so neither arm crosses her body)
+    // (this.faceAt = { p, s } for one frame overrides: face where that hand is heading, e.g. while carrying)
+    let sum = 0, n = 0;
+    const aims = this.faceAt ? [{ target: this.faceAt.p, s: this.faceAt.s }] : ['L', 'R'].map((k) => this.hands?.[k]).filter((h) => h?.target);
+    this.faceAt = null;
+    for (const h of aims) {
+      const vx = h.target.x - this.root.position.x, vz = Math.max(0.05, h.target.z - this.root.position.z);
+      const dist = Math.hypot(vx, vz);
+      sum += Math.atan2(vx, vz) - h.s * Math.asin(clamp(0.15 / dist, 0, 0.9)); n++;
+    }
+    const autoYaw = n ? clamp(sum / n, -1.15, 1.15) : 0;
+    this.autoYaw = damp(this.autoYaw || 0, autoYaw, 2.5, dt);
+    this.yaw = damp(this.yaw, this.tyaw + this.autoYaw, 3, dt);
     this.lean = damp(this.lean, this.tlean, 3, dt);
     this.root.position.x = this.x;
     this.root.position.y = Math.sin(this.t * 1.6) * 0.004;
@@ -252,7 +284,7 @@ export class Ella {
       const h = this.hands?.[k];
       if (h?.target && h.S) short = Math.max(short, h.target.distanceTo(h.S) - (this.L1 + this.L2 + PALM * 0.8));
     }
-    this.autoLean = damp(this.autoLean || 0, clamp(short * 3.2, 0, 0.42), 5, dt);
+    this.autoLean = damp(this.autoLean || 0, clamp(short * 5, 0, 0.5), 5, dt);
     this.waist.rotation.x = this.lean + this.autoLean + Math.sin(this.t * 1.1) * 0.006;
     this.waist.rotation.z = Math.sin(this.t * 0.7) * 0.01;
     this.root.updateMatrixWorld(true);
@@ -278,13 +310,18 @@ export class Ella {
     let speed = 0;
     for (const key of ['L', 'R']) {
       const h = this.hands[key];
-      const tgt = h.target ? _c.copy(h.target) : this.restPos(h.s, _c);
+      const tgt = h.target ? _c.copy(h.target) : this.clearOf(this.restPos(h.s, _c), h.S);
       const before = _d.copy(h.pos);
       h.pos.x = damp(h.pos.x, tgt.x, h.rate, dt); h.pos.y = damp(h.pos.y, tgt.y, h.rate, dt); h.pos.z = damp(h.pos.z, tgt.z, h.rate, dt);
       speed = Math.max(speed, before.distanceTo(h.pos) / Math.max(dt, 1e-4));
       h.curl = damp(h.curl, h.tcurl, 10, dt);
       this.solveArm(h);
-      if (h.held) h.held.group.position.copy(h.pos).add(h.offset);
+      if (h.held) {
+        // a held prop goes where the palm really is (not where it was asked to be), turning with the
+        // prop's own yaw so a swung portafilter stays in the hand
+        if (h.offset0) h.offset.copy(h.offset0).applyAxisAngle(Y, h.held.group.rotation.y - h.yaw0);
+        h.held.group.position.copy(h.palmAt).add(h.offset);
+      }
     }
     this.speed = speed;
 
@@ -309,32 +346,52 @@ export class Ella {
     const S = this.skin ? this.skin.shoulderWorld(h.s, new THREE.Vector3()) : this.toWorld(SHOULDER(h.s), new THREE.Vector3());
     const L1 = this.L1, L2 = this.L2;
     h.S = (h.S || new THREE.Vector3()).copy(S);
+    // each hand stays on its own side: a target past the midline is pulled back to it (in the root frame)
+    const goal = _e.copy(h.pos);
+    const loc = this.root.worldToLocal(_f.copy(goal));
+    if (loc.x * h.s < -0.06) { loc.x = -0.06 * h.s; goal.copy(this.root.localToWorld(loc)); }
     // The palm centre sits PALM past the wrist along the forearm, so the wrist must stop short of the
     // target by PALM along the forearm, whose direction depends on the solution: three fixed-point
     // passes (the first guesses the shoulder → target line) put the palm on the target.
-    const fd = _a.subVectors(h.pos, S).normalize();
+    const fd = _a.subVectors(goal, S).normalize();
     const E = new THREE.Vector3(), W = new THREE.Vector3();
-    const dist0 = 0;
+    const pole = new THREE.Vector3(), dir = new THREE.Vector3();
     for (let it = 0; it < 3; it++) {
-      const T = _b.copy(h.pos).addScaledVector(fd, -PALM);
+      const T = _b.copy(goal).addScaledVector(fd, -PALM);
       const toT = _c.subVectors(T, S);
       const d = clamp(toT.length(), 0.08, L1 + L2 - 0.002);
-      const dir = toT.normalize();
+      dir.copy(toT).normalize();
       const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
       const hh = Math.sqrt(Math.max(0, L1 * L1 - a * a));
-      // elbows out, down and back
-      const pole = _d.set(h.s * 0.7, -0.6, -0.55).applyQuaternion(this.root.quaternion);
+      // elbow: out, down and back by default; swung around the shoulder→wrist line when that would
+      // put the upper arm or forearm through the machine, the grinder or Ella's own torso
+      pole.set(h.s * 0.45, -0.85, -0.3).applyQuaternion(this.root.quaternion);
       pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+      if (it === 0) h.poleA = this.choosePole(h, S, dir, pole, a, hh, d);
+      const side = _d.crossVectors(dir, pole);
+      pole.multiplyScalar(Math.cos(h.poleA)).addScaledVector(side, Math.sin(h.poleA));
       E.copy(S).addScaledVector(dir, a).addScaledVector(pole, hh);
       W.copy(S).addScaledVector(dir, d);
       fd.subVectors(W, E).normalize();
     }
-    void dist0;
-    if (this.skin) {
-      this.skin.arm(h.s, E, W, S);
-      h.err = _a.subVectors(W, E).normalize().multiplyScalar(PALM).add(W).distanceTo(h.pos);
-      return;
+    h.palmAt = (h.palmAt || new THREE.Vector3()).copy(W).addScaledVector(fd, PALM);
+    h.hinge = (h.hinge || new THREE.Vector3()).crossVectors(pole, dir).normalize(); // elbow hinge axis
+    h.err = h.palmAt.distanceTo(h.pos);
+    if (this.measure) { // tests: worst depth of the final arm inside any obstacle (boxes not inflated)
+      const boxes = this.obstacleBoxes();
+      let worst = 0;
+      for (let i = 1; i <= 8; i++) {
+        for (const p of [_k.copy(S).lerp(E, 0.3 + 0.7 * i / 8), _k2.copy(E).lerp(W, i / 8)]) {
+          for (let j = 0; j < boxes.length; j++) {
+            const b = boxes[j], q = _l2.copy(p).applyMatrix4(b.inv), inf = j === boxes.torso ? 0.015 : 0.02;
+            const dd = Math.min(b.half.x - inf - Math.abs(q.x), b.half.y - inf - Math.abs(q.y), b.half.z - inf - Math.abs(q.z));
+            if (dd > worst && !(j === boxes.torso && p === _k && i < 3)) { worst = dd; h.penWhat = j === boxes.torso ? 'torso' : 'obstacle' + j; }
+          }
+        }
+      }
+      h.pen = worst;
     }
+    if (this.skin) { this.skin.arm(h.s, E, W, S, h.hinge); return; }
     h.upper.position.copy(S);
     h.upper.quaternion.setFromUnitVectors(Y, _a.subVectors(E, S).normalize());
     h.elbow.position.copy(E);
@@ -349,12 +406,80 @@ export class Ella {
     h.hand.quaternion.setFromRotationMatrix(_m);
     h.hand.position.copy(W);
     // how far the palm is from where the director asked (non-zero only when a target is out of reach)
-    h.err = _a.copy(W).addScaledVector(fdir, PALM).distanceTo(h.pos);
     for (const f of h.fingers) {
       const c = f.thumb ? h.curl * 0.8 : h.curl;
       f.base.rotation.x = c * 1.1;
       f.mid.rotation.x = c * 1.2;
     }
+  }
+
+  /**
+   * Pick the elbow's swing angle about the shoulder→wrist line: the default (0) unless that puts the
+   * arm through an obstacle box (bar.obstacles, plus the torso), then the nearest clear angle.
+   * Smoothed per hand so the elbow glides instead of popping.
+   */
+  choosePole(h, S, dir, pole, a, hh, d) {
+    const boxes = this.obstacleBoxes();
+    const side = _g.crossVectors(dir, pole);
+    const cost = (ang) => {
+      const pl = _h.copy(pole).multiplyScalar(Math.cos(ang)).addScaledVector(side, Math.sin(ang));
+      const E = _i.copy(S).addScaledVector(dir, a).addScaledVector(pl, hh);
+      const W = _j.copy(S).addScaledVector(dir, d);
+      let pen = 0;
+      for (let i = 1; i <= 6; i++) {
+        const t = i / 6;
+        pen += this.penetration(_k.copy(S).lerp(E, 0.3 + 0.7 * t), boxes, i < 3);
+        pen += this.penetration(_k.copy(E).lerp(W, t * 0.85), boxes, false);
+      }
+      return pen * 60 + Math.abs(ang) * 0.25 + Math.abs(ang - (h.poleA || 0)) * 0.25;
+    };
+    let best = 0, bc = cost(0);
+    for (let i = 1; i <= 7; i++) for (const sg of [-1, 1]) {
+      const ang = sg * i * 0.32, c = cost(ang);
+      if (c < bc) { bc = c; best = ang; }
+    }
+    h.poleCost = bc;
+    const prev = h.poleA || 0;
+    return prev + clamp(best - prev, -0.12, 0.12); // at most ~7° a frame
+  }
+
+  /** World→box matrices and half sizes for the bar's obstacles and Ella's torso, cached per frame. */
+  obstacleBoxes() {
+    if (this.boxesT === this.t) return this.boxes;
+    this.boxesT = this.t;
+    const list = (this.boxes ||= []);
+    let n = 0;
+    const put = (m, half, inflate) => {
+      const b = (list[n++] ||= { inv: new THREE.Matrix4(), half: new THREE.Vector3() });
+      b.inv.copy(m).invert(); b.half.copy(half).addScalar(inflate);
+    };
+    for (const [obj, centre, half] of this.obstacles || []) {
+      obj.updateWorldMatrix(true, false);
+      put(_m2.copy(obj.matrixWorld).multiply(_m3.makeTranslation(centre.x, centre.y, centre.z)), half, 0.035);
+    }
+    // torso: the waist frame (leans with her), from the hips to just under the shoulders
+    this.waist.updateWorldMatrix(true, false);
+    const tb = this.skin?.torso;
+    if (tb && !tb.isEmpty()) { // measured from the body mesh (root space; the waist frame is at y = WAIST_Y)
+      const c = tb.getCenter(_l), hs = tb.getSize(_l2).multiplyScalar(0.5);
+      put(_m2.copy(this.waist.matrixWorld).multiply(_m3.makeTranslation(c.x, c.y - WAIST_Y, c.z)), hs, 0.02);
+    } else put(_m2.copy(this.waist.matrixWorld).multiply(_m3.makeTranslation(0, 0.15, -0.01)), _l.set(0.13, 0.22, 0.11), 0.02);
+    list.torso = n - 1;
+    list.length = n;
+    return list;
+  }
+
+  /** How deep a point sits inside the boxes (0 outside). `skipTorso` for points near the shoulder. */
+  penetration(p, boxes, skipTorso) {
+    let pen = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      if (skipTorso && i === boxes.torso) continue;
+      const b = boxes[i];
+      const q = _l2.copy(p).applyMatrix4(b.inv);
+      const dx = b.half.x - Math.abs(q.x), dy = b.half.y - Math.abs(q.y), dz = b.half.z - Math.abs(q.z);
+      if (dx > 0 && dy > 0 && dz > 0) pen += Math.min(dx, dy, dz) * (i === boxes.torso ? 0.3 : 1);
+    }
+    return pen;
   }
 
   drawFace() {

@@ -40,7 +40,7 @@ export function dress(obj, envIntensity = 1) {
     o.castShadow = o.receiveShadow = true;
     for (const m of [].concat(o.material)) {
       m.envMapIntensity = (m.envMapIntensity ?? 1) * envIntensity;
-      if (m.map) m.map.anisotropy = 4;
+      for (const t of [m.map, m.normalMap]) if (t) t.anisotropy = 8;
     }
   });
   return obj;

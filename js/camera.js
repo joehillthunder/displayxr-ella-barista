@@ -13,7 +13,7 @@ export const CAM_NAMES = { auto: 'Auto', ella: 'Ella', showcase: 'Showcase', mac
 
 const SHOTS = {
   ella: { t: [0, 1.3, -0.05], dist: 1.9, yaw: 0, pitch: 0.12 },
-  machine: { t: [-0.5, C + 0.22, 0.02], dist: 1.45, yaw: -0.3, pitch: 0.26 },
+  machine: { t: [-0.6, C + 0.22, 0.08], dist: 1.45, yaw: 0.42, pitch: 0.26 },
   'showcase-pour': { t: [0, C + 0.22, 0.08], dist: 1.35, yaw: 0.12, pitch: 0.22 },
   showcase: { t: [0.06, C + 0.3, 0.12], dist: 1.3, yaw: 0.16, pitch: 0.16 },
   gallery: { t: [0.78, C + 0.16, 0.1], dist: 1.3, yaw: 0.12, pitch: 0.24 },

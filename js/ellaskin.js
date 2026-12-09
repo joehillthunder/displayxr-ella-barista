@@ -13,7 +13,9 @@
 
 import * as THREE from 'three';
 
-const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
+const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3();
+const _hn = new THREE.Vector3(), _fd = new THREE.Vector3(), _fh = new THREE.Vector3(), _fx = new THREE.Vector3(), _fx2 = new THREE.Vector3();
+const _mA = new THREE.Matrix4(), _mB = new THREE.Matrix4();
 
 function findBone(bones, ...res) {
   for (const re of res) { const b = bones.find((x) => re.test(x.name)); if (b) return b; }
@@ -64,6 +66,15 @@ export class EllaSkin {
     scene.position.z -= hipW.z - ella.root.position.z;
     scene.updateMatrixWorld(true);
 
+    // Ella's hand 'L' is the one on her -x side (s = -1). A rig names arms anatomically: the character's
+    // left arm is on +x when she faces +z, so match the chains by where the shoulders are, not by name.
+    {
+      const inv0 = new THREE.Matrix4().copy(ella.root.matrixWorld).invert();
+      const xL = this.b.upL.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv0).x;
+      const xR = this.b.upR.getWorldPosition(new THREE.Vector3()).applyMatrix4(inv0).x;
+      if (xL > xR) for (const p of ['up', 'fo', 'ha']) [this.b[p + 'L'], this.b[p + 'R']] = [this.b[p + 'R'], this.b[p + 'L']];
+    }
+
     // rest pose records (in Ella-root space, so gliding and turning do not matter)
     this.rest = new Map();
     for (const b of Object.values(this.b)) this.rest.set(b, b.quaternion.clone());
@@ -87,6 +98,15 @@ export class EllaSkin {
     this.L1 = wp(this.b.upL).distanceTo(wp(this.b.foL));
     this.L2 = wp(this.b.foL).distanceTo(wp(this.b.haL));
     this.headY = wp(this.b.head).y;
+    this.shoulderHalf = Math.abs(wp(this.b.upL).x - wp(this.b.upR).x) / 2;
+    this.torso = this.torsoBounds(scene, rootInv, wp(this.b.hips).y, wp(this.b.upL).y);
+    // the elbow's rest hinge: from the T-pose (palms down) the forearm folds forward (+z), so the hinge
+    // axis is restDir × +z. Each frame the arm bones take the full frame (bone direction, hinge), not a
+    // minimal-arc swing, so the upper arm, forearm and hand twist together like a real elbow and wrist.
+    this.restHinge = new Map();
+    for (const k of ['L', 'R']) for (const b of [this.b['up' + k], this.b['fo' + k]]) {
+      this.restHinge.set(b, new THREE.Vector3().crossVectors(this.restDir.get(b), new THREE.Vector3(0, 0, 1)).normalize());
+    }
 
     // face screen over the visor: a patch of a sphere around the head, parented to the head bone
     const hb = this.headBounds(scene, rootInv);
@@ -127,6 +147,21 @@ export class EllaSkin {
     return { min: box.min, max: box.max, size: box.getSize(new THREE.Vector3()), centre: box.getCenter(new THREE.Vector3()) };
   }
 
+  /** Root-space box of the body between the hips and the shoulders, arms (|x| past the shoulders) left out. */
+  torsoBounds(scene, rootInv, y0, y1) {
+    const box = new THREE.Box3(), p = new THREE.Vector3(), lim = this.shoulderHalf * 0.62;
+    scene.traverse((o) => {
+      if (!o.isSkinnedMesh) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i += 2) {
+        o.getVertexPosition(i, p);
+        p.applyMatrix4(o.matrixWorld).applyMatrix4(rootInv);
+        if (p.y > y0 && p.y < y1 - 0.12 && Math.abs(p.x) < lim) box.expandByPoint(p);
+      }
+    });
+    return box;
+  }
+
   /** Put bone `b` at Ella-root-space world rotation `q` (via its parent). */
   setWorld(b, q) {
     const rootQ = this.ella.root.getWorldQuaternion(_q2);
@@ -153,12 +188,25 @@ export class EllaSkin {
 
   shoulderWorld(s, out) { return this.b[s < 0 ? 'upL' : 'upR'].getWorldPosition(out); }
 
-  /** Aim one arm along world points S (shoulder) → E (elbow) → W (wrist). */
-  arm(s, E, W, S) {
+  /** Aim one arm along world points S (shoulder) → E (elbow) → W (wrist), elbow hinge axis `hinge` (world). */
+  arm(s, E, W, S, hinge) {
     const k = s < 0 ? 'L' : 'R';
-    const inv = _q2.copy(this.ella.root.getWorldQuaternion(new THREE.Quaternion())).invert();
-    this.aim(this.b['up' + k], _v2.subVectors(E, S).applyQuaternion(inv));
-    this.aim(this.b['fo' + k], _v2.subVectors(W, E).applyQuaternion(inv));
-    this.aim(this.b['ha' + k], _v2.subVectors(W, E).applyQuaternion(inv));
+    const inv = new THREE.Quaternion().copy(this.ella.root.getWorldQuaternion(_q2)).invert();
+    const h = _hn.copy(hinge).applyQuaternion(inv);
+    const up = this.b['up' + k], fo = this.b['fo' + k], ha = this.b['ha' + k];
+    this.setWorld(up, this.frameRot(up, _v2.subVectors(E, S).applyQuaternion(inv), h).multiply(this.restW.get(up)));
+    const rf = this.frameRot(fo, _v2.subVectors(W, E).applyQuaternion(inv), h);
+    this.setWorld(fo, _q3.copy(rf).multiply(this.restW.get(fo)));
+    this.setWorld(ha, rf.multiply(this.restW.get(ha))); // straight wrist: the hand turns with the forearm
+  }
+
+  /** Rotation taking bone b's rest frame (rest direction, rest hinge) to (dir, hinge), root space. */
+  frameRot(b, dir, hinge) {
+    const d = _fd.copy(dir).normalize();
+    const h = _fh.copy(hinge).addScaledVector(d, -hinge.dot(d)).normalize();
+    const rd = this.restDir.get(b), rh = this.restHinge.get(b);
+    _mA.makeBasis(d, h, _fx.crossVectors(d, h));
+    _mB.makeBasis(rd, rh, _fx2.crossVectors(rd, rh)).transpose();
+    return new THREE.Quaternion().setFromRotationMatrix(_mA.multiply(_mB));
   }
 }
