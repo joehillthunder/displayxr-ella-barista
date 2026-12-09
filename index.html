@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ella · Robot Barista 3D</title>
+<meta name="description" content="Meet Ella, a robot barista avatar in glasses-free 3D. She grinds, pulls, steams and pours a double espresso, Americano, cappuccino, latte and flat white, then showcases each drink layer by layer.">
+<style>
+  :root { --amber: #ffb04a; --pink: #ff6fae; --copper: #c8804f; --cream: #f5e6d3; --glass: rgba(18, 12, 9, .66); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #120c09; color: var(--cream); font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hidden { display: none !important; }
+  button, select { font: 600 13px 'Segoe UI', sans-serif; color: var(--cream); background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.22);
+    padding: 6px 12px; border-radius: 20px; cursor: pointer; }
+  button:hover { background: rgba(255,176,74,.18); border-color: var(--amber); }
+  button.on { border-color: var(--amber); background: rgba(255,176,74,.15); }
+  .panel { position: fixed; background: var(--glass); backdrop-filter: blur(10px); border: 1px solid rgba(255,200,150,.14); border-radius: 16px; padding: 12px 14px; z-index: 10; }
+  h3 { margin: 0 0 8px; font: 700 11px 'Segoe UI'; letter-spacing: .18em; text-transform: uppercase; color: var(--amber); }
+  body.nohud .panel, body.nohud #bottom, body.nohud #topbar { display: none; }
+
+  #topbar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; z-index: 11;
+    background: var(--glass); backdrop-filter: blur(10px); padding: 6px 8px 6px 16px; border-radius: 26px; border: 1px solid rgba(255,200,150,.14); white-space: nowrap; }
+  #topbar .brand { font: italic 700 20px 'Segoe Script', 'Segoe UI', cursive; color: var(--pink); margin-right: 2px; }
+  #topbar .brand small { font: 700 11px 'Segoe UI'; font-style: normal; letter-spacing: .16em; color: var(--cream); opacity: .75; margin-left: 6px; }
+  #mode { font: 800 11px Consolas; padding: 2px 6px; border-radius: 6px; background: var(--amber); color: #241400; margin-left: 4px; }
+  #topbar label { font-size: 12px; opacity: .85; display: flex; align-items: center; gap: 4px; }
+  #topbar input[type=range] { width: 70px; }
+
+  #right { right: 12px; top: 62px; width: 290px; }
+  #menu { display: flex; flex-direction: column; gap: 6px; }
+  .drink { text-align: left; border-radius: 12px; padding: 8px 10px; display: grid; grid-template-columns: 22px 1fr auto; gap: 0 10px; align-items: center; }
+  .drink b { font-size: 14px; } .drink kbd { font: 600 11px Consolas; opacity: .6; }
+  .drink small { grid-column: 2 / 4; font-size: 11px; opacity: .62; font-weight: 400; line-height: 1.3; }
+  .drink .mini { grid-row: 1 / 3; width: 22px; height: 30px; border-radius: 3px 3px 7px 7px; border: 2px solid rgba(255,255,255,.55); display: flex; flex-direction: column; overflow: hidden; }
+  .drink .mini i { display: block; }
+  .drink.making { border-color: var(--pink); background: rgba(255,111,174,.14); }
+  #queue { font-size: 12px; opacity: .75; margin-top: 8px; min-height: 16px; }
+
+  #card { left: 12px; top: 62px; width: 320px; transition: opacity .4s, transform .4s; }
+  #card.off { opacity: 0; transform: translateX(-12px); pointer-events: none; }
+  #card h2 { margin: 0 0 4px; font: 800 22px 'Segoe UI'; }
+  #card .blurb { margin: 0 0 10px; font-size: 13px; opacity: .85; line-height: 1.4; }
+  #card .layers { display: flex; flex-direction: column; height: 120px; border: 2px solid rgba(255,255,255,.5); border-top: 0; border-radius: 4px 4px 18px 18px; overflow: hidden; margin: 0 40px 10px; }
+  #card .layers div { display: flex; align-items: center; justify-content: center; min-height: 14px; }
+  #card .layers span { font: 600 11px 'Segoe UI'; color: #fff; text-shadow: 0 1px 2px #0008; } #card .layers span.dark { color: #3a2010; text-shadow: none; }
+  #card dl { display: grid; grid-template-columns: 70px 1fr; gap: 4px 8px; margin: 0; font-size: 12.5px; }
+  #card dt { opacity: .55; } #card dd { margin: 0; font-weight: 600; }
+  #card .tip { margin: 10px 0 0; font-size: 12.5px; color: var(--amber); line-height: 1.4; }
+
+  #bottom { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 10; text-align: center; width: min(760px, calc(100vw - 640px)); min-width: 420px; }
+  #subtitle { background: rgba(14,9,7,.8); border: 1px solid rgba(255,111,174,.35); border-radius: 14px; padding: 9px 16px; font-size: 17px; line-height: 1.4; margin-bottom: 8px; transition: opacity .5s; }
+  #subtitle b { color: var(--pink); font-style: italic; font-family: 'Segoe Script', cursive; margin-right: 6px; }
+  #subtitle.off { opacity: 0; }
+  #status { background: var(--glass); backdrop-filter: blur(10px); border: 1px solid rgba(255,200,150,.14); border-radius: 14px; padding: 8px 14px; }
+  #now { font: 700 13.5px 'Segoe UI'; opacity: .9; }
+  #stages { margin-top: 6px; font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; align-items: center; }
+  #stages:empty { display: none; }
+  #stages span { padding: 3px 10px; border-radius: 12px; background: rgba(255,255,255,.07); opacity: .7; }
+  #stages span.done { background: rgba(255,176,74,.15); color: var(--amber); opacity: 1; }
+  #stages span.now { background: var(--pink); color: #2a0614; opacity: 1; font-weight: 700; }
+  #stages i { opacity: .4; font-style: normal; }
+
+  #toasts { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); z-index: 12; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
+  .toast { background: rgba(14,9,7,.85); border-left: 3px solid var(--amber); padding: 7px 14px; border-radius: 6px; font-size: 13.5px; transition: opacity .5s, transform .5s; }
+  .toast.out { opacity: 0; transform: translateY(-8px); }
+
+  #intro { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(18,10,6,.45), rgba(18,10,6,.85)); }
+  #intro .card { max-width: 620px; background: rgba(22,14,10,.93); border: 1px solid rgba(255,200,150,.18); border-radius: 20px; padding: 26px 30px; }
+  #intro h1 { margin: 0; font: italic 700 46px 'Segoe Script', cursive; color: var(--pink); } #intro h1 small { font: 800 18px 'Segoe UI'; font-style: normal; color: var(--cream); letter-spacing: .14em; margin-left: 10px; }
+  #intro p { opacity: .88; line-height: 1.55; font-size: 14.5px; }
+  #intro ul { padding-left: 18px; line-height: 1.65; font-size: 14px; opacity: .9; }
+  #intro kbd { background: rgba(255,255,255,.14); border-radius: 4px; padding: 0 5px; font: 600 12px Consolas; }
+  #b-start { font-size: 16px; padding: 10px 26px; background: linear-gradient(90deg, var(--amber), var(--pink)); color: #2a0e06; border: 0; margin-top: 6px; }
+  #loading { position: fixed; bottom: 18px; right: 18px; z-index: 31; opacity: .8; font-size: 13px; }
+  @media (max-width: 1180px) { #card { display: none; } #bottom { width: calc(100vw - 330px); min-width: 0; left: 12px; transform: none; } }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.161.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.161.0/examples/jsm/",
+    "@displayxr/inline3d": "https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.45.1/js/inline3d.js",
+    "@displayxr/inline3d/three": "https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.45.1/js/inline3d-three.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="topbar">
+  <span class="brand">Ella<small>ROBOT BARISTA</small></span>
+  <button id="b-tour" title="G">📖 Menu tour</button>
+  <button id="b-wave" title="W">👋 Say hi</button>
+  <button id="b-voice" title="V">🔊 Voice</button>
+  <button id="b-cam" title="C">🎥 Auto</button>
+  <button id="b-speed" title="F">⏩ 1×</button>
+  <button id="b-auto" title="A">🔁 Attract</button>
+  <button id="b-hud" title="H">▭ HUD</button>
+  <label>Depth <input id="rng-depth" type="range" min="0" max="2" step="0.05" value="1"></label>
+  <select id="sel-quality" title="Graphics quality"><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+  <button id="b-3d" title="2D/3D">2D/3D <span id="mode">…</span></button>
+</div>
+
+<div id="right" class="panel">
+  <h3>Order from Ella <span style="opacity:.6;letter-spacing:0;text-transform:none">· keys 1–5</span></h3>
+  <div id="menu"></div>
+  <div id="queue"></div>
+</div>
+
+<div id="card" class="panel off"></div>
+
+<div id="bottom">
+  <div id="subtitle" class="off"><b>Ella</b><span id="sub-text"></span></div>
+  <div id="status"><div id="now"></div><div id="stages"></div></div>
+</div>
+<div id="toasts"></div>
+
+<div id="intro">
+  <div class="card">
+    <h1>Ella <small>ROBOT BARISTA · 3D</small></h1>
+    <p>Meet Ella, a robot barista who loves coffee as much as you do. She grinds, tamps, pulls the shot, steams
+      the milk and pours latte art, then puts every drink on the showcase turntable and walks you through
+      it, layer by layer, in glasses-free 3D. On a 3D display she looks right at you.</p>
+    <ul>
+      <li><b>Order</b> a Double Espresso, Americano, Cappuccino, Latte or Flat White (keys <kbd>1</kbd>–<kbd>5</kbd>).</li>
+      <li><kbd>G</kbd> menu tour of all five drinks · <kbd>W</kbd> say hi · <kbd>V</kbd> voice on/off · <kbd>C</kbd> camera</li>
+      <li><kbd>A</kbd> attract mode · <kbd>F</kbd> speed · <kbd>Space</kbd> pause · <kbd>H</kbd> hide HUD · drag / wheel to look around</li>
+    </ul>
+    <button id="b-start">Meet Ella</button>
+  </div>
+</div>
+<div id="loading">Loading…</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

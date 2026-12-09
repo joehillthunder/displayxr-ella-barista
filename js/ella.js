@@ -1,0 +1,368 @@
+// Ella, the robot barista: an original procedural avatar. A glossy white humanoid on a hover column
+// behind the counter, with a brown barista apron, a headset mic, glowing ear rings and a black glass
+// face screen whose eyes and mouth are drawn live (moods, blinks, gaze, lip flap while she talks).
+//
+// Motion is target-driven: the director sets where Ella stands (rail x), her lean and turn, where she
+// looks, and where each hand should be; Ella eases toward the targets every frame. Arms are solved
+// with analytic two-bone IK in world space (shoulder → elbow → wrist, elbows out and back), and a hand
+// can hold a prop, which then follows the hand with the offset it had when grabbed.
+//
+// She looks at the viewer: on a 3D display that is the tracked eye position (the stage's eye cameras),
+// in 2D it is the camera nudged toward the pointer.
+
+import * as THREE from 'three';
+import { ELLA_Z } from './bar.js';
+import { clamp } from './util.js';
+
+const L1 = 0.31, L2 = 0.29, PALM = 0.07;
+const SHOULDER = (s) => new THREE.Vector3(s * 0.205, 0.41, 0); // in the waist frame
+const WAIST_Y = 1.0;
+const Y = new THREE.Vector3(0, 1, 0);
+
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _m = new THREE.Matrix4();
+
+function damp(cur, target, rate, dt) { return cur + (target - cur) * (1 - Math.exp(-rate * dt)); }
+
+export class Ella {
+  constructor(scene) {
+    this.scene = scene;
+    this.x = 0; this.tx = 0;
+    this.yaw = 0; this.tyaw = 0;
+    this.lean = 0; this.tlean = 0;
+    this.lookAt = new THREE.Vector3(0, 1.5, 2.5);
+    this.lookTarget = null; // a Vector3 to look at, or null = the viewer
+    this.viewer = new THREE.Vector3(0, 1.45, 2.6);
+    this.mood = 'happy';
+    this.talk = 0; // seconds of lip flap left
+    this.blinkT = 2; this.blink = 0;
+    this.t = 0;
+    this.speed = 0; // hand speed, for the servo sound
+    this.build();
+    this.hands = {};
+    for (const s of [-1, 1]) {
+      const key = s < 0 ? 'L' : 'R';
+      const rest = this.restPos(s, new THREE.Vector3());
+      this.hands[key] = { s, pos: rest.clone(), target: null, curl: 0.25, tcurl: 0.25, held: null, offset: new THREE.Vector3(), palm: null, rate: 7, ...this.arm[key] };
+    }
+    this.update(0.016);
+  }
+
+  // ── model ──────────────────────────────────────────────────────────────────────────────────
+  build() {
+    const white = (this.white = new THREE.MeshPhysicalMaterial({ color: 0xf4f2ef, roughness: 0.28, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.12 }));
+    const dark = (this.dark = new THREE.MeshStandardMaterial({ color: 0x1b1c20, roughness: 0.35, metalness: 0.6 }));
+    const glow = (this.glow = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xff9a4a, emissiveIntensity: 2.2 }));
+    const root = (this.root = new THREE.Group());
+    root.position.set(0, 0, ELLA_Z);
+    this.scene.add(root);
+
+    // hover column (mostly hidden behind the counter) and a floor ring of light
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 0.9, 28), dark); col.position.y = 0.5;
+    const ringL = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.008, 8, 40).rotateX(Math.PI / 2), glow); ringL.position.y = 0.3;
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.04, 36), dark); pad.position.y = 0.05;
+    root.add(col, ringL, pad);
+
+    const waist = (this.waist = new THREE.Group());
+    waist.position.y = WAIST_Y;
+    root.add(waist);
+    const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.12, 28, 18), white); pelvis.scale.set(1, 0.55, 0.8);
+    const hipRing = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.01, 8, 36).rotateX(Math.PI / 2), dark); hipRing.position.y = 0.03; hipRing.scale.set(1.08, 1, 0.82);
+    waist.add(pelvis, hipRing);
+
+    // torso: a lathe from waist to neck, flattened front-to-back
+    const prof = [[0, 0.0], [0.1, 0.02], [0.112, 0.08], [0.122, 0.15], [0.148, 0.25], [0.163, 0.33], [0.158, 0.39], [0.128, 0.445], [0.07, 0.485], [0, 0.495]].map(([r, y]) => new THREE.Vector2(r, y));
+    const torso = new THREE.Mesh(new THREE.LatheGeometry(prof, 40), white); torso.scale.z = 0.78;
+    waist.add(torso);
+    // apron with straps and an embroidered name
+    const apronTex = (() => {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+      const g = c.getContext('2d');
+      g.fillStyle = '#5a3420'; g.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 2500; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? '0,0,0' : '255,220,190'},0.05)`; g.fillRect(Math.random() * 512, Math.random() * 512, 2, 2); }
+      g.setLineDash([10, 8]); g.strokeStyle = '#e8b07a'; g.lineWidth = 4; g.strokeRect(150, 30, 212, 452);
+      g.setLineDash([]);
+      g.fillStyle = '#f3d6b5'; g.font = 'italic 700 74px "Segoe Script", cursive'; g.textAlign = 'center'; g.fillText('Ella', 256, 170);
+      g.strokeStyle = '#f3d6b5'; g.lineWidth = 6;
+      g.beginPath(); g.moveTo(222, 230); g.lineTo(228, 290); g.quadraticCurveTo(256, 302, 284, 290); g.lineTo(290, 230); g.closePath(); g.stroke();
+      g.beginPath(); g.arc(300, 258, 14, -1.2, 1.2); g.stroke();
+      for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(240 + i * 16, 220); g.bezierCurveTo(232 + i * 16, 205, 248 + i * 16, 196, 240 + i * 16, 182); g.stroke(); }
+      g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(170, 360, 172, 90); g.strokeStyle = '#e8b07a'; g.setLineDash([8, 6]); g.lineWidth = 3; g.strokeRect(170, 360, 172, 90);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+    })();
+    const apronMat = new THREE.MeshStandardMaterial({ map: apronTex, roughness: 0.92, side: THREE.DoubleSide });
+    const apron = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.2, 0.46, 32, 4, true, -1.15, 2.3), apronMat);
+    apron.position.set(0, 0.08, 0.006); apron.scale.z = 0.86;
+    waist.add(apron);
+    for (const s of [-1, 1]) {
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.17, 0.006), apronMat);
+      strap.position.set(s * 0.075, 0.385, 0.117); strap.rotation.set(-0.35, 0, s * 0.42);
+      waist.add(strap);
+    }
+    // chest light: pulses while she talks
+    this.chestMat = new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff7ab0, emissiveIntensity: 1.2 });
+    const chest = new THREE.Mesh(new THREE.CircleGeometry(0.014, 24), this.chestMat);
+    chest.position.set(0.075, 0.36, 0.128); chest.rotation.y = 0.35;
+    waist.add(chest);
+    // shoulders
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Mesh(new THREE.SphereGeometry(0.058, 24, 16), white); sh.position.copy(SHOULDER(s));
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.006, 8, 30), glow); band.position.copy(SHOULDER(s)); band.position.x += s * 0.03; band.rotation.y = Math.PI / 2;
+      waist.add(sh, band);
+    }
+
+    // neck + head
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.08, 20), dark); neck.position.y = 0.52;
+    waist.add(neck);
+    for (let i = 0; i < 3; i++) { const r = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.004, 6, 24).rotateX(Math.PI / 2), white); r.position.y = 0.5 + i * 0.02; waist.add(r); }
+    const head = (this.head = new THREE.Group());
+    head.position.y = 0.56;
+    head.rotation.order = 'YXZ';
+    waist.add(head);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.125, 40, 28), white); skull.position.y = 0.11; skull.scale.set(1, 1.06, 0.98);
+    head.add(skull);
+    // face screen: a front patch of a slightly larger sphere with a live canvas
+    this.faceCanvas = document.createElement('canvas'); this.faceCanvas.width = 512; this.faceCanvas.height = 320;
+    this.faceTex = new THREE.CanvasTexture(this.faceCanvas); this.faceTex.colorSpace = THREE.SRGBColorSpace;
+    const faceMat = new THREE.MeshStandardMaterial({ color: 0x07080b, roughness: 0.12, metalness: 0.4, emissive: 0xffffff, emissiveMap: this.faceTex, emissiveIntensity: 1.7, envMapIntensity: 1.6 });
+    const face = new THREE.Mesh(new THREE.SphereGeometry(0.1275, 40, 24, Math.PI / 2 - 0.95, 1.9, 0.95, 1.05), faceMat);
+    face.position.y = 0.11; face.scale.set(1, 1.06, 0.98);
+    head.add(face);
+    // ears with glow rings, a headset boom mic, and a little antenna
+    for (const s of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.03, 28).rotateZ(Math.PI / 2), white); ear.position.set(s * 0.126, 0.1, 0);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.005, 8, 28).rotateY(Math.PI / 2), glow); ring.position.set(s * 0.142, 0.1, 0);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.006, 24).rotateZ(Math.PI / 2), dark); cap.position.set(s * 0.142, 0.1, 0);
+      head.add(ear, ring, cap);
+    }
+    const boom = new THREE.CatmullRomCurve3([new THREE.Vector3(0.142, 0.09, 0.01), new THREE.Vector3(0.13, 0.04, 0.07), new THREE.Vector3(0.08, 0.02, 0.12), new THREE.Vector3(0.04, 0.025, 0.135)]);
+    head.add(new THREE.Mesh(new THREE.TubeGeometry(boom, 20, 0.0035, 6), dark));
+    const mic = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.012, 4, 8).rotateZ(Math.PI / 2), dark); mic.position.set(0.034, 0.025, 0.136); head.add(mic);
+    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.004, 0.05, 8), dark); ant.position.set(0.04, 0.25, -0.02); ant.rotation.z = -0.25; head.add(ant);
+    this.antTip = new THREE.Mesh(new THREE.SphereGeometry(0.009, 12, 8), new THREE.MeshStandardMaterial({ color: 0, emissive: 0xff7ab0, emissiveIntensity: 2.5 }));
+    this.antTip.position.set(0.047, 0.277, -0.02); head.add(this.antTip);
+
+    // arms: built in world space (IK places them every frame)
+    this.arm = {};
+    const upperG = new THREE.CapsuleGeometry(0.04, L1 - 0.08, 6, 16).translate(0, L1 / 2, 0);
+    const foreG = new THREE.CapsuleGeometry(0.034, L2 - 0.068, 6, 16).translate(0, L2 / 2, 0);
+    for (const s of [-1, 1]) {
+      const upper = new THREE.Mesh(upperG, white);
+      const fore = new THREE.Mesh(foreG, white);
+      const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.043, 16, 12), dark);
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.007, 8, 20).rotateX(Math.PI / 2), glow); cuff.position.y = L2 - 0.035; fore.add(cuff);
+      const hand = new THREE.Group();
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.066, 0.026), dark); palm.position.y = 0.035;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.05, 0.01), white); back.position.set(0, 0.035, -0.016);
+      hand.add(palm, back);
+      const fingers = [];
+      const segG = new THREE.BoxGeometry(0.014, 0.03, 0.016).translate(0, 0.015, 0);
+      for (let f = 0; f < 4; f++) {
+        const thumb = f === 3;
+        const base = new THREE.Group();
+        if (thumb) { base.position.set(-s * 0.033, 0.02, 0.006); base.rotation.z = s * 1.0; } else base.position.set((f - 1) * 0.02, 0.068, 0);
+        const p1 = new THREE.Mesh(segG, dark);
+        const mid = new THREE.Group(); mid.position.y = 0.03;
+        const p2 = new THREE.Mesh(segG, white); p2.scale.set(0.9, 0.8, 0.9);
+        mid.add(p2); base.add(p1, mid);
+        hand.add(base);
+        fingers.push({ base, mid, thumb });
+      }
+      for (const m of [upper, fore, elbow, palm, back]) m.castShadow = true;
+      this.scene.add(upper, fore, elbow, hand);
+      this.arm[s < 0 ? 'L' : 'R'] = { upper, fore, elbow, hand, fingers };
+    }
+    root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  }
+
+  // ── posing helpers ─────────────────────────────────────────────────────────────────────────
+  /** World point of a waist-frame point. */
+  toWorld(v, out) { this.waist.updateWorldMatrix(true, false); return out.copy(v).applyMatrix4(this.waist.matrixWorld); }
+
+  restPos(s, out) {
+    const sw = Math.sin(this.t * 1.3 + s) * 0.006;
+    return this.toWorld(_a.set(s * 0.19, 0.12 + sw, 0.17), out);
+  }
+
+  /** Point `hand` ('L' | 'R') at a world target, or back to rest with null. */
+  reach(hand, target, { curl, rate, palm } = {}) {
+    const h = this.hands[hand];
+    h.target = target ? (h.target || new THREE.Vector3()).copy(target) : null;
+    if (curl != null) h.tcurl = curl;
+    h.rate = rate ?? 7;
+    h.palm = palm || null;
+  }
+
+  grab(hand, prop) {
+    const h = this.hands[hand];
+    h.held = prop;
+    prop.group.updateMatrixWorld();
+    h.offset.copy(prop.group.position).sub(h.pos);
+    h.tcurl = 0.85;
+  }
+
+  release(hand) {
+    const h = this.hands[hand];
+    const p = h.held;
+    h.held = null;
+    h.tcurl = 0.25;
+    return p;
+  }
+
+  /** Hand target that puts `prop`'s grip point at world `pos` (its group origin goes to pos). */
+  gripTarget(prop, pos, out = new THREE.Vector3()) {
+    return out.copy(prop.grip).applyQuaternion(prop.group.quaternion).add(pos);
+  }
+
+  say(text, mood) {
+    this.talk = Math.max(this.talk, 0.9 + text.length * 0.062);
+    if (mood) this.mood = mood;
+  }
+
+  // ── per frame ──────────────────────────────────────────────────────────────────────────────
+  update(dt) {
+    this.t += dt;
+    this.x = damp(this.x, this.tx, 2.6, dt);
+    this.yaw = damp(this.yaw, this.tyaw, 3, dt);
+    this.lean = damp(this.lean, this.tlean, 3, dt);
+    this.root.position.x = this.x;
+    this.root.position.y = Math.sin(this.t * 1.6) * 0.004;
+    this.root.rotation.y = this.yaw;
+    this.waist.rotation.x = this.lean + Math.sin(this.t * 1.1) * 0.006;
+    this.waist.rotation.z = Math.sin(this.t * 0.7) * 0.01;
+    this.root.updateMatrixWorld(true);
+
+    // head: toward the look target (the viewer unless told otherwise), within comfortable limits
+    const want = this.lookTarget || this.viewer;
+    this.lookAt.lerp(want, 1 - Math.exp(-6 * dt));
+    const hp = this.head.getWorldPosition(_a);
+    const local = this.waist.worldToLocal(_b.copy(this.lookAt)).sub(this.head.position);
+    const lyaw = Math.atan2(local.x, local.z);
+    const lpitch = Math.atan2(local.y - 0.1, Math.hypot(local.x, local.z));
+    const yaw = clamp(lyaw, -0.75, 0.75), pitch = clamp(lpitch, -0.55, 0.45);
+    this.head.rotation.y = damp(this.head.rotation.y, yaw, 8, dt);
+    this.head.rotation.x = damp(this.head.rotation.x, -pitch, 8, dt);
+    this.head.rotation.z = Math.sin(this.t * 0.9) * 0.03 + (this.mood === 'happy' && this.talk > 0 ? Math.sin(this.t * 3) * 0.04 : 0);
+    // what is left over after the head turn moves the pupils
+    this.gaze = { x: clamp((lyaw - yaw) * 2 + Math.sin(this.t * 0.5) * 0.08, -1, 1), y: clamp((lpitch - pitch) * 2, -1, 1) };
+    void hp;
+
+    // arms
+    let speed = 0;
+    for (const key of ['L', 'R']) {
+      const h = this.hands[key];
+      const tgt = h.target ? _c.copy(h.target) : this.restPos(h.s, _c);
+      const before = _d.copy(h.pos);
+      h.pos.x = damp(h.pos.x, tgt.x, h.rate, dt); h.pos.y = damp(h.pos.y, tgt.y, h.rate, dt); h.pos.z = damp(h.pos.z, tgt.z, h.rate, dt);
+      speed = Math.max(speed, before.distanceTo(h.pos) / Math.max(dt, 1e-4));
+      h.curl = damp(h.curl, h.tcurl, 10, dt);
+      this.solveArm(h);
+      if (h.held) h.held.group.position.copy(h.pos).add(h.offset);
+    }
+    this.speed = speed;
+
+    // face
+    this.talk = Math.max(0, this.talk - dt);
+    this.blinkT -= dt;
+    if (this.blinkT < 0) { this.blink = 0.16; this.blinkT = 2.2 + Math.random() * 3; }
+    this.blink = Math.max(0, this.blink - dt);
+    this.faceAcc = (this.faceAcc || 0) + dt;
+    if (this.faceAcc > 1 / 30) { this.faceAcc = 0; this.drawFace(); }
+    const pulse = this.talk > 0 ? 1.2 + Math.abs(Math.sin(this.t * 11)) * 2.4 : 1 + Math.sin(this.t * 2) * 0.3;
+    this.chestMat.emissiveIntensity = pulse;
+    this.antTip.material.emissiveIntensity = 1.5 + Math.sin(this.t * 3) * 1;
+  }
+
+  solveArm(h) {
+    const S = this.toWorld(SHOULDER(h.s), new THREE.Vector3());
+    // the palm centre sits PALM past the wrist along the forearm; aim the wrist short of the target
+    const dir0 = _a.subVectors(h.pos, S);
+    const dist0 = dir0.length();
+    dir0.normalize();
+    const T = _b.copy(h.pos).addScaledVector(dir0, -PALM);
+    const toT = _c.subVectors(T, S);
+    const d = clamp(toT.length(), 0.08, L1 + L2 - 0.002);
+    const dir = toT.normalize();
+    const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+    const hh = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+    // elbows out, down and back
+    const pole = _d.set(h.s * 0.7, -0.6, -0.55).applyQuaternion(this.root.quaternion);
+    pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+    const E = new THREE.Vector3().copy(S).addScaledVector(dir, a).addScaledVector(pole, hh);
+    const W = new THREE.Vector3().copy(S).addScaledVector(dir, d);
+    void dist0;
+    h.upper.position.copy(S);
+    h.upper.quaternion.setFromUnitVectors(Y, _a.subVectors(E, S).normalize());
+    h.elbow.position.copy(E);
+    const fdir = new THREE.Vector3().subVectors(W, E).normalize();
+    h.fore.position.copy(E);
+    h.fore.quaternion.setFromUnitVectors(Y, fdir);
+    // hand basis: fingers along the forearm, palm toward the body's midline (or as asked)
+    const ref = h.palm ? _b.copy(h.palm) : _b.set(-h.s, -0.25, 0.35).applyQuaternion(this.root.quaternion);
+    const x = _c.crossVectors(fdir, ref).normalize();
+    const z = _d.crossVectors(x, fdir).normalize();
+    _m.makeBasis(x, fdir, z);
+    h.hand.quaternion.setFromRotationMatrix(_m);
+    h.hand.position.copy(W);
+    // how far the palm is from where the director asked (non-zero only when a target is out of reach)
+    h.err = _a.copy(W).addScaledVector(fdir, PALM).distanceTo(h.pos);
+    for (const f of h.fingers) {
+      const c = f.thumb ? h.curl * 0.8 : h.curl;
+      f.base.rotation.x = c * 1.1;
+      f.mid.rotation.x = c * 1.2;
+    }
+  }
+
+  drawFace() {
+    const g = this.faceCanvas.getContext('2d');
+    const W = 512, H = 320;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    const gx = (this.gaze?.x || 0) * 28, gy = -(this.gaze?.y || 0) * 18;
+    const amber = '#ffb04a', pink = '#ff6fae';
+    const mood = this.mood;
+    const blink = this.blink > 0 ? Math.abs(Math.sin((this.blink / 0.16) * Math.PI)) : 0;
+    g.shadowColor = amber; g.shadowBlur = 26;
+    g.fillStyle = amber; g.strokeStyle = amber; g.lineCap = 'round';
+    const eye = (cx, cy, kind) => {
+      cx += gx; cy += gy;
+      if (kind === 'happy') {
+        g.lineWidth = 16; g.beginPath(); g.arc(cx, cy + 14, 30, Math.PI * 1.12, Math.PI * 1.88); g.stroke();
+      } else if (kind === 'focus') {
+        const h = 22 * (1 - blink) + 3; g.beginPath(); g.roundRect(cx - 34, cy - h / 2, 68, h, 10); g.fill();
+      } else if (kind === 'wow') {
+        g.lineWidth = 10; g.beginPath(); g.arc(cx, cy, 34, 0, Math.PI * 2); g.stroke();
+        g.beginPath(); g.arc(cx, cy, 14, 0, Math.PI * 2); g.fill();
+      } else if (kind === 'love') {
+        g.save(); g.fillStyle = pink; g.shadowColor = pink; g.translate(cx, cy);
+        g.beginPath(); g.moveTo(0, 26); g.bezierCurveTo(-46, -4, -26, -40, 0, -16); g.bezierCurveTo(26, -40, 46, -4, 0, 26); g.fill(); g.restore();
+      } else {
+        const h = 66 * (1 - blink) + 4;
+        g.beginPath(); g.roundRect(cx - 24, cy - h / 2, 48, h, 22); g.fill();
+        if (h > 30) { g.save(); g.shadowBlur = 0; g.fillStyle = 'rgba(255,255,255,0.75)'; g.beginPath(); g.arc(cx + 8, cy - h * 0.22, 7, 0, Math.PI * 2); g.fill(); g.restore(); }
+      }
+    };
+    const k = mood === 'wink';
+    eye(176, 140, mood === 'wink' ? 'neutral' : mood);
+    eye(336, 140, k ? 'happy' : mood);
+    // cheeks
+    if (mood === 'happy' || mood === 'love' || mood === 'wink') {
+      g.save(); g.shadowBlur = 30; g.shadowColor = pink; g.fillStyle = 'rgba(255,110,170,0.45)';
+      g.beginPath(); g.ellipse(120 + gx * 0.5, 200 + gy * 0.5, 30, 12, 0, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.ellipse(392 + gx * 0.5, 200 + gy * 0.5, 30, 12, 0, 0, Math.PI * 2); g.fill();
+      g.restore();
+    }
+    // mouth
+    const mx = 256 + gx * 0.6, my = 236 + gy * 0.6;
+    if (this.talk > 0) {
+      const open = 0.25 + Math.abs(Math.sin(this.t * 13.1) * 0.6 + Math.sin(this.t * 7.3) * 0.4) * 0.75;
+      g.beginPath(); g.ellipse(mx, my, 30 - open * 6, 5 + open * 20, 0, 0, Math.PI * 2); g.fill();
+    } else if (mood === 'wow') {
+      g.lineWidth = 8; g.beginPath(); g.arc(mx, my, 13, 0, Math.PI * 2); g.stroke();
+    } else if (mood === 'focus') {
+      g.lineWidth = 9; g.beginPath(); g.moveTo(mx - 22, my); g.lineTo(mx + 22, my); g.stroke();
+    } else {
+      g.lineWidth = 10; g.beginPath(); g.arc(mx, my - 22, 30, Math.PI * 0.2, Math.PI * 0.8); g.stroke();
+    }
+    this.faceTex.needsUpdate = true;
+  }
+}

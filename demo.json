@@ -1,0 +1,8 @@
+{
+  "id": "ella-barista",
+  "title": "Ella · Robot Barista 3D",
+  "wing": "training",
+  "blurb": "Meet Ella, a robot barista avatar who looks right at you. She grinds, tamps, pulls, steams and pours a double espresso, Americano, cappuccino, latte or flat white, then showcases each drink layer by layer on a spinning turntable.",
+  "status": "live",
+  "sdk": { "three": "0.161.0", "@displayxr/inline3d": "1.45.1" }
+}
